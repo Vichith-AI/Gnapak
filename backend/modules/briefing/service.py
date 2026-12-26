@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import AgentTask, Decision, Document, MemoryEvent, Project
@@ -60,8 +60,18 @@ async def project_brief(
         MemoryEvent.validation_status.in_(LIVE),
         MemoryEvent.operation != "stale_report",
     )
-    total = await session.scalar(select(func.count()).select_from(MemoryEvent).where(*live)) or 0
-    trusted_first = case((MemoryEvent.validation_status.in_(["approved", "consolidated"]), 0), else_=1)
+    async def recent(where: tuple, limit: int) -> list[MemoryEvent]:
+        # A CASE in ORDER BY made PostgreSQL scan and sort the entire project.
+        # Separate trust groups can walk the existing project/date index and stop.
+        rows = []
+        for states in (["approved", "consolidated"], ["pending", "disputed"]):
+            rows.extend(await session.scalars(
+                select(MemoryEvent).where(*live, *where, MemoryEvent.validation_status.in_(states))
+                .order_by(MemoryEvent.created_at.desc()).limit(limit - len(rows))
+            ))
+            if len(rows) >= limit:
+                break
+        return rows
 
     def spent() -> int:
         return count_tokens(str(brief))
@@ -72,15 +82,8 @@ async def project_brief(
 
     # Who we are, and the rules: records whose title says so, approved ones first
     head = func.coalesce(MemoryEvent.title, func.left(MemoryEvent.content, 160))
-    lead = (
-        await session.scalars(
-            select(MemoryEvent)
-            .where(*live, MemoryEvent.memory_type != "decision", or_(
-                head.op("~*")(_postgres(_ABOUT)), head.op("~*")(_postgres(_RULES))))
-            .order_by(trusted_first, MemoryEvent.created_at.desc())
-            .limit(40)
-        )
-    ).all()
+    lead = await recent((MemoryEvent.memory_type != "decision", or_(
+        head.op("~*")(_postgres(_ABOUT)), head.op("~*")(_postgres(_RULES)))), 40)
     parsed = {e.id: parse_record(e.content, e.memory_type, e.title) for e in lead}
 
     def pick(pattern: re.Pattern[str], count: int, budget: int, skip: set[UUID]) -> list[dict[str, Any]]:
@@ -146,14 +149,7 @@ async def project_brief(
     brief["open_issues"] = [f"{str(e.id)[:8]} {parse_record(e.content, e.memory_type, e.title).title}" for e in troubles]
 
     # A table of contents, so the agent knows what it can ask for
-    outline = (
-        await session.scalars(
-            select(MemoryEvent)
-            .where(*live, MemoryEvent.memory_type.not_in(["decision", "issue"]), MemoryEvent.id.not_in(used_ids))
-            .order_by(trusted_first, MemoryEvent.created_at.desc())
-            .limit(60)
-        )
-    ).all()
+    outline = await recent((MemoryEvent.memory_type.not_in(["decision", "issue"]), MemoryEvent.id.not_in(used_ids)), 60)
     brief["also_saved"] = []
     used = spent()
     for e in outline:
@@ -168,6 +164,10 @@ async def project_brief(
         )
     )
     week = datetime.now(UTC) - timedelta(days=7)
+    total, this_week = (await session.execute(
+        select(func.count(), func.count().filter(MemoryEvent.created_at >= week))
+        .select_from(MemoryEvent).where(*live)
+    )).one()
     brief["counts"] = {
         "records": total,
         "files": files or 0,
@@ -176,9 +176,7 @@ async def project_brief(
                 AgentTask.project_id == project_id, AgentTask.status.in_(tasks.OPEN)
             )
         ),
-        "saved_this_week": await session.scalar(
-            select(func.count()).select_from(MemoryEvent).where(*live, MemoryEvent.created_at >= week)
-        ),
+        "saved_this_week": this_week,
         "waiting_for_review": await waiting_for_review(session, project_id),
     }
     return {k: v for k, v in brief.items() if v not in ([], None)}

@@ -264,6 +264,41 @@ async def test_file_statements_can_be_found_and_reviewed(api_client: AsyncClient
 
 
 @pytest.mark.asyncio
+async def test_review_respects_viewer_roles_key_scope_and_revocation(api_client: AsyncClient):
+    env = await Env(api_client).setup()
+    agent = await env.key_headers(["read", "write"])
+    saved = (await env.remember("The pier office opens at 06:00.", headers=agent)).json()["data"]
+    record = f"/v1/records/{saved['id']}"
+    queue = f"/v1/review?project_id={env.alpha}"
+    assert (await api_client.get(queue)).status_code == 401
+    _, _, viewer = await env.register("viewer@example.com")
+    added = await api_client.post(f"/v1/workspaces/{env.ws}/members", headers=env.h,
+                                  json={"email": "viewer@example.com", "role": "viewer"})
+    assert added.status_code in (200, 201)
+    viewer = {**viewer, "X-Workspace-Id": env.ws}
+    assert (await api_client.get(record, headers=viewer)).status_code == 200
+    assert (await api_client.get(queue, headers=viewer)).status_code == 200
+    body = {"ids": [saved["id"]], "operation": "approve"}
+    assert (await api_client.post("/v1/review", headers=viewer, json=body)).status_code == 403
+    assert (await api_client.patch(f"/v1/memory/{saved['id']}", headers=viewer,
+                                  json={"operation": "reject"})).status_code == 403
+    reader = await env.key_headers(["read"])
+    assert (await api_client.get(queue, headers=reader)).status_code == 200
+    assert (await api_client.post("/v1/review", headers=reader, json=body)).status_code == 403
+    admin = (await env.key(["admin"], project=env.alpha)).json()["data"]
+    scoped = {"Authorization": f"Bearer {admin['secret_key']}"}
+    beta = (await api_client.post("/v1/memory", headers=env.h,
+                                  json={"project_id": env.beta, "content": "The beta office opens at 07:00."})).json()["data"]
+    refused = (await api_client.post("/v1/review", headers=scoped,
+                                     json={"ids": [beta["id"]], "operation": "approve"})).json()["data"]
+    assert not refused["done"] and len(refused["failed"]) == 1
+    assert (await api_client.post("/v1/review", headers=scoped, json=body)).json()["data"]["done"] == [saved["id"]]
+    revoked = await api_client.delete(f"/v1/workspaces/{env.ws}/api-keys/{admin['id']}", headers=env.h)
+    assert revoked.status_code == 200
+    assert (await api_client.get(queue, headers=scoped)).status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_a_new_agent_takes_over_a_task(api_client: AsyncClient):
     env = await Env(api_client).setup()
     async with _run_mcp_uvicorn() as url:

@@ -136,7 +136,11 @@ function FileReader({ id, onGone }: { id: string; onGone: () => void }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<string | null>(null);
   const [sure, setSure] = useState(false);
-  const detail = useQuery({ queryKey: ["file", workspaceId, id], queryFn: () => apiFetch<any>(`/v1/documents/${id}`) });
+  const detail = useQuery({
+    queryKey: ["file", workspaceId, id],
+    queryFn: () => apiFetch<any>(`/v1/documents/${id}`),
+    refetchInterval: (q) => ["queued", "processing"].includes(q.state.data?.document?.status) ? 2000 : false,
+  });
   const doc = detail.data?.document;
   const editable = doc && !/\.(pdf|docx)$/i.test(doc.filename);
   const source = useQuery({
@@ -265,12 +269,13 @@ function Sessions() {
     enabled: Boolean(workspaceId && projectId),
   });
   if (q.isLoading) return <Loading />;
+  if (q.error) return <ErrorNote error={q.error} />;
   if (!q.data?.length) return <Empty title="No sessions yet">An agent that saves records with a session name appears here, with what it left unfinished.</Empty>;
   return (
     <div className="space-y-2">
       <ErrorNote error={q.error} />
       {q.data.map((s) => (
-        <article key={s.id} className="tile space-y-2 p-5">
+        <article key={s.episode_id} className="tile space-y-2 p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-[15px] font-semibold">{s.title}</h2>
             <span className="text-[13px] text-faint">{s.agent_name}, {ago(s.started_at)}</span>
@@ -278,6 +283,22 @@ function Sessions() {
           {(s.summary || s.goal) && <RichText text={s.summary || s.goal} />}
           {s.unfinished_tasks?.length > 0 && (
             <div className="text-sm"><span className="text-amber-200">Left unfinished: </span><span className="text-soft">{s.unfinished_tasks.join("; ")}</span></div>
+          )}
+          {s.memory_events?.length > 0 && (
+            <details className="border-t border-line pt-3">
+              <summary className="cursor-pointer text-sm text-muted">{s.memory_events.length} saved {s.memory_events.length === 1 ? "record" : "records"}</summary>
+              <div className="mt-4 space-y-5">
+                {s.memory_events.map((m: any) => (
+                  <section key={m.id} className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-3 text-sm">
+                      <StatusBadge status={m.validation_status} />
+                      <a className="text-accent underline underline-offset-4" href={`/knowledge?id=${m.id}`}>Open record</a>
+                    </div>
+                    <RichText text={m.content} />
+                  </section>
+                ))}
+              </div>
+            </details>
           )}
         </article>
       ))}
