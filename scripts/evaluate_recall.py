@@ -67,6 +67,12 @@ async def load_corpus(corpus: list[dict]) -> tuple:
 
 async def evaluate(corpus: list[dict], questions: list[dict], max_tokens: int, verbose: bool) -> dict:
     workspace_id, project_id, principal, ids, write_tokens = await load_corpus(corpus)
+    report = await ask(workspace_id, project_id, principal, ids, questions, max_tokens, verbose)
+    return report | {"tokens_returned_by_saving_everything": write_tokens}
+
+
+async def ask(workspace_id, project_id, principal, ids: dict[str, str], questions: list[dict],
+              max_tokens: int, verbose: bool) -> dict:
     by_prefix = {k[:8]: v for k, v in ids.items()}
     rows = []
     for item in questions:
@@ -121,8 +127,8 @@ async def evaluate(corpus: list[dict], questions: list[dict], max_tokens: int, v
         "answer_tokens_median": tokens[len(tokens) // 2],
         "answer_tokens_max": tokens[-1],
         "requested_max_tokens": max_tokens,
-        "tokens_returned_by_saving_everything": write_tokens,
         "median_ms": round(sorted(r["ms"] for r in rows)[len(rows) // 2], 1),
+        "slowest_ms": round(max(r["ms"] for r in rows), 1),
     }
 
 

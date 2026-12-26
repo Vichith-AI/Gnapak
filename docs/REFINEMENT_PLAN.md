@@ -27,9 +27,12 @@ Half of each set is for tuning. The other half is only for checking that the tun
 2. Short answers and errors that say what to do.
 3. The project brief and task handover.
 4. Speed with thousands of records.
-5. The console: new layout, reading, bulk review.
-6. Projects, keys, connecting an agent, first run.
-7. Security check, tests, docs, deploy steps.
+5. Very large context: tens of thousands of records, measured. Then open-source tools and similar products
+   (added by the founder on 2026-12-26): a tool goes in only if its licence allows commercial use and it
+   beats what is there on the question sets above.
+6. The console: new layout, reading, bulk review.
+7. Projects, keys, connecting an agent, first run.
+8. Security check, tests, docs, deploy steps.
 
 ## What is weak, and the fix
 

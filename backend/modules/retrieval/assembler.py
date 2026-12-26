@@ -47,6 +47,8 @@ def present(item: Item, body: str) -> dict[str, Any]:
     if item.kind == "document" and item.source:
         out["file"] = item.source.get("filename")
         out["id"] = item.source["document_id"][:8]
+    elif item.source and item.source.get("document_id"):
+        out["file"], out["file_id"] = item.source.get("filename"), item.source["document_id"][:8]
     out["text"] = body
     if fixes := item.extra.get("corrections"):
         out["corrections"] = [

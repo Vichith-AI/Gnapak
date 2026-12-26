@@ -81,6 +81,20 @@ _TECH_ENTITY_PAT = re.compile(
     r"Dramatiq|Celery|OpenTelemetry|SQLAlchemy|Alembic|PyTorch|Python|TypeScript)\b"
 )
 
+# "X no longer uses Y" and "X used Y until May" are not links that hold today
+_NOT_TRUE_NOW = re.compile(
+    r"\b(not|no longer|never|instead of|formerly|previously|used to|until|was|were|would|could|might|if|"
+    r"outdated|obsolete|replaced by|removed|wrong|false)\b",
+    re.IGNORECASE,
+)
+
+
+def _sentence_at(text: str, start: int, end: int) -> str:
+    left = max(text.rfind(mark, 0, start) for mark in (". ", "! ", "? ", "\n"))
+    stops = [i for i in (text.find(mark, end) for mark in (". ", "! ", "? ", "\n")) if i >= 0]
+    return text[left + 1 : min(stops, default=len(text))]
+
+
 _REL_MAP = {
     "uses": "USES",
     "depends on": "DEPENDS_ON",
@@ -126,7 +140,7 @@ class HeuristicExtractionProvider(ExtractionProvider):
         # 2. Detect explicit relationships
         for m in _RELATION_PAT.finditer(text):
             src, verb, tgt = m.group(1).strip(), m.group(2).lower(), m.group(3).strip()
-            if src.lower() == tgt.lower():
+            if src.lower() == tgt.lower() or _NOT_TRUE_NOW.search(_sentence_at(text, m.start(), m.end())):
                 continue
             for n in (src, tgt):
                 if n.lower() not in entities_map:
@@ -151,7 +165,7 @@ class HeuristicExtractionProvider(ExtractionProvider):
                     title=line[:180],
                     topic=context_hint or "architecture",
                     summary=line,
-                    rationale="Extracted from source document decision statement.",
+                    rationale="",
                     excerpt=m.group(0).strip()[:400],
                 )
             )

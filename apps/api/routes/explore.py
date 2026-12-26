@@ -29,7 +29,9 @@ router = APIRouter(prefix="/v1", tags=["explore", "tasks"])
 class CreateTaskRequest(BaseModel):
     project_id: UUID
     title: str = Field(min_length=1, max_length=300)
-    goal: str = Field(default="", max_length=8000)
+    goal: str = Field(default="", max_length=16000)
+    scope: str = Field(default="", max_length=16000)
+    refs: dict[str, list[str]] = Field(default_factory=dict)
     steps: list[str] = Field(default_factory=list, max_length=200)
 
 
@@ -41,7 +43,9 @@ class UpdateTaskRequest(BaseModel):
     resolve_blockers: list[str] = Field(default_factory=list)
     status: str | None = None
     title: str | None = Field(default=None, max_length=300)
-    goal: str | None = Field(default=None, max_length=8000)
+    goal: str | None = Field(default=None, max_length=16000)
+    scope: str | None = Field(default=None, max_length=16000)
+    refs: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class EditContentRequest(BaseModel):

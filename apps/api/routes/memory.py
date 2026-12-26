@@ -26,7 +26,9 @@ router = APIRouter(prefix="/v1/memory", tags=["memory"])
 class RecordMemoryRequest(BaseModel):
     project_id: UUID
     session_id: str | None = None
-    memory_type: str = Field(default="semantic", pattern="^(episodic|semantic|decision|issue|task)$")
+    memory_type: str = Field(default="semantic", pattern="^(episodic|semantic|procedural|decision|issue|task)$")
+    title: str | None = Field(default=None, max_length=300)
+    task_id: UUID | None = None
     content: str = Field(min_length=1, max_length=32000)
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -201,6 +203,8 @@ async def post_memory(
             principal=principal,
             memory_type=payload.memory_type,
             content=payload.content,
+            title=payload.title,
+            task_id=payload.task_id,
             session_id=payload.session_id,
             evidence=payload.evidence,
             metadata=payload.metadata,

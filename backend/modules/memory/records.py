@@ -163,8 +163,9 @@ def contradicts(existing: str, candidate: str) -> bool:
     old, new = _tokens(existing), _tokens(candidate)
     if old == new or min(len(old), len(new)) < 3:
         return False
-    old_words, new_words = set(old) - _NEGATIVE, set(new) - _NEGATIVE
-    shared = len(old_words & new_words) / len(old_words | new_words)
+    helpers = _NEGATIVE | {"can", "do", "does", "will"}
+    old_words, new_words = set(old) - helpers, set(new) - helpers
+    shared = len(old_words & new_words) / max(len(old_words | new_words), 1)
     if bool(set(old) & _NEGATIVE) != bool(set(new) & _NEGATIVE):
         return shared >= 0.8
 

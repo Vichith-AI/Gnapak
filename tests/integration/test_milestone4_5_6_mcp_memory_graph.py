@@ -164,7 +164,8 @@ Decision: Chithra connects to Context Engine via Streamable HTTP MCP rather than
                     )
                     assert not ctx_res.is_error
                     ctx_json = json.loads(ctx_res.content[0].text)
-                    assert "Vichith" in ctx_json["overview"]
+                    assert "Vichith" in ctx_json["project"]["name"]
+                    assert ctx_json["focus"]["match"] in {"strong", "partial", "weak"}
 
                     # Call search_context
                     search_res = await session.call_tool(
@@ -173,7 +174,7 @@ Decision: Chithra connects to Context Engine via Streamable HTTP MCP rather than
                     )
                     assert not search_res.is_error
                     search_json = json.loads(search_res.content[0].text)
-                    assert len(search_json["citations"]) >= 1
+                    assert len(search_json["results"]) >= 1
 
                     # Call get_entity_context & get_related_context
                     ent_res = await session.call_tool(
@@ -185,10 +186,10 @@ Decision: Chithra connects to Context Engine via Streamable HTTP MCP rather than
                     )
                     assert not rel_res.is_error
                     rel_json = json.loads(rel_res.content[0].text)
-                    assert len(rel_json["edges"]) >= 1
+                    assert len(rel_json["links"]) >= 1
 
                     # Call get_source_content
-                    src_id = search_json["citations"][0]["document_id"]
+                    src_id = next(r.get("file_id", r["id"]) for r in search_json["results"] if r.get("file"))
                     src_res = await session.call_tool(
                         "get_source_content", {"source_id": src_id, "section": "Decisions"}
                     )
@@ -214,7 +215,7 @@ Decision: Chithra connects to Context Engine via Streamable HTTP MCP rather than
                     assert not rec1.is_error
                     rec1_json = json.loads(rec1.content[0].text)
                     assert rec1_json["deduplicated"] is False
-                    created_fact_id = rec1_json["created_facts"][0]
+                    created_fact_id = rec1_json["id"]
 
                     # Duplicate idempotency key returns deduplicated=True
                     rec_dup = await session.call_tool(
@@ -289,7 +290,7 @@ Decision: Chithra connects to Context Engine via Streamable HTTP MCP rather than
                         },
                     )
                     t_json = json.loads(t_search.content[0].text)
-                    assert len(t_json["historical_context"]) >= 1
+                    assert any("PCM with WebRTC" in json.dumps(r) for r in t_json["results"])
 
                     # Read-only key is blocked from calling record_memory
                     denied = await session2.call_tool(

@@ -70,6 +70,12 @@ class AuthPrincipal:
     project_id: UUID | None = None
     scopes: list[str] = field(default_factory=list)
     rate_limit_rpm: int = 240
+    key_name: str | None = None
+
+    @property
+    def display_name(self) -> str:
+        """A name people recognise: the person, or what they called the agent's key."""
+        return (self.full_name or self.email or self.key_name or self.kind).strip()[:120]
 
     @property
     def actor_id(self) -> str:
@@ -275,6 +281,7 @@ async def resolve_api_key(plaintext_key: str) -> AuthPrincipal:
             project_id=api_key.project_id,
             scopes=list(api_key.scopes or []),
             rate_limit_rpm=api_key.rate_limit_rpm,
+            key_name=api_key.name,
         )
 
 

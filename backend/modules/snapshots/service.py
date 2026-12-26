@@ -11,10 +11,13 @@ from backend.database.models import (
     Entity,
     Episode,
     Fact,
+    AgentTask,
+    MemoryEvent,
     MemorySnapshot,
     Project,
     Relationship,
 )
+from backend.modules.memory.records import parse_record
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
 
 
@@ -143,13 +146,45 @@ async def build_project_snapshot(
     ).all()
     entity_names = {e.id: e.canonical_name for e in entities}
 
+    events = (
+        await session.scalars(
+            select(MemoryEvent)
+            .where(
+                MemoryEvent.project_id == project_id,
+                MemoryEvent.validation_status.in_(["approved", "consolidated", "pending", "disputed"]),
+                MemoryEvent.operation != "stale_report",
+                MemoryEvent.memory_type != "decision",
+            )
+            .order_by(MemoryEvent.created_at.desc())
+            .limit(60)
+        )
+    ).all()
+    open_tasks = (
+        await session.scalars(
+            select(AgentTask)
+            .where(AgentTask.project_id == project_id, AgentTask.status.in_(["active", "blocked"]))
+            .order_by(AgentTask.updated_at.desc())
+            .limit(10)
+        )
+    ).all()
+
+    def title(event: MemoryEvent) -> str:
+        return parse_record(event.content, event.memory_type, event.title).title
+
     known_issues = [
+        {"id": str(e.id), "statement": title(e), "status": e.validation_status}
+        for e in events
+        if e.memory_type == "issue" or e.validation_status == "disputed"
+    ] + [
         {"id": str(f.id), "statement": f.statement, "status": f.status}
         for f in facts
-        if f.fact_type == "issue" or f.status == "disputed"
-    ][:15]
+        if (f.fact_type == "issue" or f.status == "disputed") and "memory_event_id" not in (f.metadata_ or {})
+    ]
+    known_issues = known_issues[:15]
 
-    active_work = []
+    active_work: list[dict[str, Any]] = [
+        {"type": "tracked_task", "id": str(t.id), "description": t.title, "status": t.status} for t in open_tasks
+    ]
     for f in facts:
         if f.fact_type == "task":
             active_work.append({"type": "task", "id": str(f.id), "description": f.statement})
@@ -159,7 +194,8 @@ async def build_project_snapshot(
                 {"type": "unfinished_session_task", "session_key": ep.session_key, "description": t}
             )
 
-    arch_lines = [f.statement for f in facts if f.fact_type == "technical"][:8]
+    arch_lines = [title(e) for e in events if e.memory_type == "semantic"][:12]
+    arch_lines += [f.statement for f in facts if f.fact_type == "technical"][: max(0, 8 - len(arch_lines))]
     architecture_summary = "\n".join(arch_lines) if arch_lines else "Architecture facts pending ingestion."
 
     await session.execute(
@@ -180,7 +216,7 @@ async def build_project_snapshot(
             for d in decisions
         ],
         current_status=(
-            f"{len(docs)} documents indexed, {len(facts)} active facts, "
+            f"{len(events)} recent records, {len(docs)} files, "
             f"{len(decisions)} decisions, {len(known_issues)} known issues."
         ),
         known_issues=known_issues,
