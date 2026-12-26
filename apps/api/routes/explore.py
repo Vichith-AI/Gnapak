@@ -213,7 +213,7 @@ async def create_task_route(
 
 @router.get("/tasks/{task_id}", response_model=ApiEnvelope[Any])
 async def resume_task_route(
-    task_id: UUID,
+    task_id: str,
     max_tokens: int = Query(default=3000, ge=500, le=32000),
     workspace_id: UUID = Depends(resolve_workspace_id),
     principal: AuthPrincipal = Depends(get_current_principal),
@@ -230,7 +230,7 @@ async def resume_task_route(
 
 @router.patch("/tasks/{task_id}", response_model=ApiEnvelope[Any])
 async def update_task_route(
-    task_id: UUID,
+    task_id: str,
     payload: UpdateTaskRequest,
     workspace_id: UUID = Depends(resolve_workspace_id),
     principal: AuthPrincipal = Depends(get_current_principal),

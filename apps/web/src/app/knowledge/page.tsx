@@ -1,211 +1,310 @@
 "use client";
 
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { RefreshCw, Trash2, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Plus, Search, Upload } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useAppContext } from "@/components/Providers";
-import { Badge, Button, Card, StatusBadge } from "@/components/ui";
-import { apiFetch } from "@/lib/api";
+import { KINDS, NewRecord, RecordItem, RecordReader, type RecordRow } from "@/components/records";
+import { RichText } from "@/components/RichText";
+import { Button, Empty, ErrorNote, Input, Loading, Notice, Select, StatusBadge, Tabs, Textarea, ago } from "@/components/ui";
+import { apiFetch, send } from "@/lib/api";
+import { useUrlState, useWide } from "@/lib/url";
+
+const PAGE = 30;
+
+function Pager({ page, total, onPage }: { page: number; total: number; onPage: (n: number) => void }) {
+  if (total <= PAGE) return null;
+  const last = Math.ceil(total / PAGE) - 1;
+  return (
+    <div className="flex items-center justify-between pt-3 text-[13px] text-muted">
+      <Button size="sm" variant="secondary" disabled={page === 0} onClick={() => onPage(page - 1)}>Newer</Button>
+      <span className="tabular-nums">{page * PAGE + 1} to {Math.min(total, (page + 1) * PAGE)} of {total.toLocaleString()}</span>
+      <Button size="sm" variant="secondary" disabled={page >= last} onClick={() => onPage(page + 1)}>Older</Button>
+    </div>
+  );
+}
+
+function Split({ open, onBack, list, reader }: { open: boolean; onBack: () => void; list: React.ReactNode; reader: React.ReactNode }) {
+  const pane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open && window.innerWidth < 1024) window.scrollTo({ top: 0 });
+  }, [open]);
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(320px,5fr)_7fr]">
+      <div className={open ? "hidden lg:block" : ""}>{list}</div>
+      <div ref={pane} className={`${open ? "" : "hidden lg:block"} lg:sticky lg:top-20 lg:max-h-[calc(100dvh-96px)] lg:overflow-y-auto lg:rounded-tile`}>
+        {open && (
+          <button onClick={onBack} className="mb-3 flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted lg:hidden">
+            <ArrowLeft className="h-4 w-4" /> Back to the list
+          </button>
+        )}
+        {reader}
+      </div>
+    </div>
+  );
+}
+
+function Records() {
+  const { workspaceId, projectId } = useAppContext();
+  const [params, setUrl] = useUrlState();
+  const query = params.get("q") || "";
+  const kind = params.get("kind") || "";
+  const status = params.get("status") || "live";
+  const page = Number(params.get("page") || 0);
+  const id = params.get("id");
+  const [text, setText] = useState(query);
+  useEffect(() => setText(query), [query]);
+  useEffect(() => {
+    if (text === query) return;
+    const wait = setTimeout(() => setUrl({ q: text.trim() || null, page: null, id: null }, true), 350);
+    return () => clearTimeout(wait);
+  }, [text, query, setUrl]);
+
+  const search = new URLSearchParams({ project_id: projectId || "", status, limit: String(PAGE), offset: String(page * PAGE) });
+  if (query) search.set("q", query);
+  if (kind) search.set("kind", kind);
+  const q = useQuery({
+    queryKey: ["records", workspaceId, projectId, search.toString()],
+    queryFn: () => apiFetch<any>(`/v1/records?${search}`),
+    enabled: Boolean(workspaceId && projectId),
+    placeholderData: (old) => old,
+  });
+  const items: RecordRow[] = q.data?.items || [];
+  const open = (next: string | null) => setUrl({ id: next });
+  const wide = useWide();
+  const shown = id || (wide ? items[0]?.id : null);
+
+  return (
+    <>
+      <div className="mb-4 space-y-3">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
+          <Input
+            type="search"
+            aria-label="Search records"
+            placeholder="Ask in your own words, for example: why did we choose this host?"
+            className="!min-h-13 !pl-11 !text-[15px]"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Tabs
+            label="Kind of record"
+            value={kind}
+            onChange={(v) => setUrl({ kind: v || null, page: null, id: null })}
+            items={[{ value: "", label: "Everything" }, ...KINDS.filter((k) => q.data?.kinds?.[k.value] || k.value === kind).map((k) => ({ value: k.value, label: k.label, count: q.data?.kinds?.[k.value] || 0 }))]}
+          />
+          <Select aria-label="Which records" value={status} onChange={(e) => setUrl({ status: e.target.value === "live" ? null : e.target.value, page: null, id: null })}>
+            <option value="live">All current records</option>
+            <option value="approved">Approved only</option>
+            <option value="review">Waiting for review</option>
+            <option value="retired">Replaced and rejected</option>
+          </Select>
+        </div>
+      </div>
+      <ErrorNote error={q.error} />
+      <Split
+        open={Boolean(id)}
+        onBack={() => open(null)}
+        list={
+          <div className="space-y-2">
+            {q.isLoading && <Loading />}
+            {query && q.data?.match === "weak" && items.length > 0 && (
+              <Notice tone="amber">Nothing here clearly answers that. These are the closest records.</Notice>
+            )}
+            {q.data && items.length === 0 && (
+              <Empty title={query ? "Nothing found" : "No records here yet"}>
+                {query ? "Try other words, or a shorter question." : "Records are what agents and people write down: notes, decisions, how-tos and problems."}
+              </Empty>
+            )}
+            {items.map((row) => <RecordItem key={row.id} row={row} active={Boolean(shown && row.id.startsWith(shown))} onOpen={() => open(row.id)} />)}
+            <Pager page={page} total={q.data?.total || 0} onPage={(n) => { setUrl({ page: n ? String(n) : null, id: null }); window.scrollTo({ top: 0 }); }} />
+          </div>
+        }
+        reader={
+          shown && <RecordReader key={shown} id={shown} onOpen={open} onGone={() => open(null)} />
+        }
+      />
+    </>
+  );
+}
+
+function FileReader({ id, onGone }: { id: string; onGone: () => void }) {
+  const { workspaceId, canEdit } = useAppContext();
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [sure, setSure] = useState(false);
+  const detail = useQuery({ queryKey: ["file", workspaceId, id], queryFn: () => apiFetch<any>(`/v1/documents/${id}`) });
+  const doc = detail.data?.document;
+  const editable = doc && !/\.(pdf|docx)$/i.test(doc.filename);
+  const source = useQuery({
+    queryKey: ["file-text", workspaceId, id, detail.data?.versions?.length],
+    queryFn: () => apiFetch<any>(editable ? `/v1/documents/${id}/source` : `/v1/documents/${id}/content`),
+    enabled: Boolean(doc && doc.status === "indexed"),
+  });
+  const done = () => {
+    setDraft(null);
+    ["files", "file", "file-text"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  };
+  const save = useMutation({ mutationFn: () => send("PUT", `/v1/documents/${id}/content`, { content: draft }), onSuccess: done });
+  const again = useMutation({ mutationFn: () => send("POST", `/v1/documents/${id}/process`), onSuccess: done });
+  const remove = useMutation({ mutationFn: () => send("DELETE", `/v1/documents/${id}`), onSuccess: () => { done(); onGone(); } });
+  if (detail.error) return <ErrorNote error={detail.error} />;
+  if (!doc) return <Loading rows={2} />;
+  const text = source.data?.content || source.data?.summary || "";
+  return (
+    <article className="tile space-y-5 p-5 sm:p-8">
+      <header className="space-y-2">
+        <StatusBadge status={doc.status} />
+        <h2 className="display break-words text-2xl">{doc.title || doc.filename}</h2>
+        <p className="break-words text-[13px] text-faint">
+          {doc.filename}, version {detail.data.versions?.length || 1}, changed {ago(doc.updated_at)}
+        </p>
+      </header>
+      <ErrorNote error={source.error || save.error || again.error || remove.error} />
+      {doc.status === "failed" && <Notice>This file could not be read. Check that it opens on your computer, then try again.</Notice>}
+      {draft !== null ? (
+        <div className="space-y-3">
+          <Textarea aria-label="File text" rows={20} className="font-mono !text-[13px]" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <div className="flex gap-2">
+            <Button disabled={save.isPending || !draft.trim() || draft === text} onClick={() => save.mutate()}>Save new version</Button>
+            <Button variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
+          </div>
+        </div>
+      ) : (
+        text && <RichText text={text.slice(0, 60000)} />
+      )}
+      {canEdit && draft === null && (
+        <footer className="flex flex-wrap gap-2 border-t border-line pt-5">
+          {editable && source.data && <Button variant="secondary" onClick={() => setDraft(text)}>Edit</Button>}
+          {doc.status === "failed" && <Button variant="secondary" onClick={() => again.mutate()}>Read again</Button>}
+          <Button variant="danger" onClick={() => (sure ? remove.mutate() : setSure(true))}>{sure ? "Yes, delete this file" : "Delete"}</Button>
+          {sure && <Button variant="ghost" onClick={() => setSure(false)}>Keep it</Button>}
+        </footer>
+      )}
+    </article>
+  );
+}
+
+function Files() {
+  const { workspaceId, projectId, canEdit } = useAppContext();
+  const [params, setUrl] = useUrlState();
+  const picked = params.get("id");
+  const [over, setOver] = useState(false);
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: ["files", workspaceId, projectId],
+    queryFn: () => apiFetch<any[]>(`/v1/documents?project_id=${projectId}`),
+    enabled: Boolean(workspaceId && projectId),
+    refetchInterval: (query) => (query.state.data?.some((d: any) => !["indexed", "failed"].includes(d.status)) ? 3000 : false),
+  });
+  const upload = useMutation({
+    mutationFn: async (files: File[]) => {
+      for (const file of files) {
+        const form = new FormData();
+        form.append("project_id", projectId!);
+        form.append("file", file);
+        await apiFetch("/v1/documents/upload", { method: "POST", body: form }).catch((e) => {
+          throw new Error(`${file.name}: ${e.message}`);
+        });
+      }
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ["files"] }),
+  });
+  const docs = q.data || [];
+  const id = picked ? docs.find((d) => d.id.startsWith(picked))?.id : null;
+  const wide = useWide();
+  const shown = id || (wide ? docs[0]?.id : null);
+  return (
+    <>
+      {canEdit && (
+        <label
+          onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => { e.preventDefault(); setOver(false); upload.mutate(Array.from(e.dataTransfer.files)); }}
+          className={`mb-4 flex cursor-pointer flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-tile border border-dashed px-5 py-7 text-center text-sm focus-within:border-accent ${over ? "border-accent bg-surface" : "border-[#343a3b] hover:bg-surface"}`}
+        >
+          <Upload className="h-4 w-4 text-accent" />
+          <span className="font-semibold">{upload.isPending ? "Uploading…" : "Drop files here, or choose them"}</span>
+          <span className="text-faint">PDF, Word, Markdown, web pages, spreadsheets as CSV, and code</span>
+          <input type="file" multiple className="sr-only" onChange={(e) => { upload.mutate(Array.from(e.target.files || [])); e.target.value = ""; }} />
+        </label>
+      )}
+      <ErrorNote error={upload.error || q.error} />
+      <Split
+        open={Boolean(id)}
+        onBack={() => setUrl({ id: null })}
+        list={
+          <div className="space-y-2">
+            {q.isLoading && <Loading />}
+            {q.data && docs.length === 0 && <Empty title="No files yet">Agents can search inside every file you add.</Empty>}
+            {docs.map((d) => (
+              <button key={d.id} onClick={() => setUrl({ id: d.id })} className={`tile flex w-full cursor-pointer items-center justify-between gap-3 p-4 text-left hover:bg-raised ${d.id === shown ? "!bg-raised" : ""}`}>
+                <span className="min-w-0">
+                  <span className="block truncate text-[15px] font-semibold">{d.title || d.filename}</span>
+                  <span className="block truncate text-[13px] text-faint">{d.filename}, {ago(d.updated_at)}</span>
+                </span>
+                {d.status !== "indexed" && <StatusBadge status={d.status} />}
+              </button>
+            ))}
+          </div>
+        }
+        reader={shown && <FileReader key={shown} id={shown} onGone={() => setUrl({ id: null })} />}
+      />
+    </>
+  );
+}
+
+function Sessions() {
+  const { workspaceId, projectId } = useAppContext();
+  const q = useQuery({
+    queryKey: ["sessions", workspaceId, projectId],
+    queryFn: () => apiFetch<any[]>(`/v1/memory/sessions?project_id=${projectId}&limit=50`),
+    enabled: Boolean(workspaceId && projectId),
+  });
+  if (q.isLoading) return <Loading />;
+  if (!q.data?.length) return <Empty title="No sessions yet">An agent that saves records with a session name appears here, with what it left unfinished.</Empty>;
+  return (
+    <div className="space-y-2">
+      <ErrorNote error={q.error} />
+      {q.data.map((s) => (
+        <article key={s.id} className="tile space-y-2 p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-[15px] font-semibold">{s.title}</h2>
+            <span className="text-[13px] text-faint">{s.agent_name}, {ago(s.started_at)}</span>
+          </div>
+          {(s.summary || s.goal) && <RichText text={s.summary || s.goal} />}
+          {s.unfinished_tasks?.length > 0 && (
+            <div className="text-sm"><span className="text-amber-200">Left unfinished: </span><span className="text-soft">{s.unfinished_tasks.join("; ")}</span></div>
+          )}
+        </article>
+      ))}
+    </div>
+  );
+}
 
 export default function KnowledgePage() {
-  const { workspaceId, projectId } = useAppContext();
-  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
-  const [dragActive, setDragActive] = useState(false);
-  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
-
-  const docsQ = useQuery({
-    queryKey: ["documents", workspaceId, projectId],
-    queryFn: () =>
-      apiFetch<any[]>(`/v1/documents?project_id=${projectId}`, { workspaceId }),
-    enabled: Boolean(workspaceId && projectId),
-    refetchInterval: 4000,
-  });
-
-  const detailQ = useQuery({
-    queryKey: ["document-detail", workspaceId, selectedDocId],
-    queryFn: () => apiFetch<any>(`/v1/documents/${selectedDocId}`, { workspaceId }),
-    enabled: Boolean(workspaceId && selectedDocId),
-  });
-
-  const contentQ = useQuery({
-    queryKey: ["document-content", workspaceId, selectedDocId],
-    queryFn: () => apiFetch<any>(`/v1/documents/${selectedDocId}/content`, { workspaceId }),
-    enabled: Boolean(workspaceId && selectedDocId),
-  });
-
-  const chunksQ = useQuery({
-    queryKey: ["document-chunks", workspaceId, selectedDocId],
-    queryFn: () => apiFetch<any[]>(`/v1/documents/${selectedDocId}/chunks`, { workspaceId }),
-    enabled: Boolean(workspaceId && selectedDocId),
-  });
-
-  async function handleFiles(files: FileList | null) {
-    if (!files || !projectId || !workspaceId) return;
-    setUploadStatus(`Uploading ${files.length} file(s)...`);
-    for (const file of Array.from(files)) {
-      const form = new FormData();
-      form.append("project_id", projectId);
-      form.append("file", file);
-      await apiFetch("/v1/documents/upload", {
-        method: "POST",
-        workspaceId,
-        body: form,
-      });
-    }
-    setUploadStatus(`Queued ${files.length} file(s) for background ingestion.`);
-    docsQ.refetch();
-  }
-
-  const reprocess = useMutation({
-    mutationFn: (docId: string) =>
-      apiFetch(`/v1/documents/${docId}/process`, { method: "POST", workspaceId }),
-    onSuccess: () => docsQ.refetch(),
-  });
-
-  const removeDoc = useMutation({
-    mutationFn: (docId: string) =>
-      apiFetch(`/v1/documents/${docId}`, { method: "DELETE", workspaceId }),
-    onSuccess: () => {
-      setSelectedDocId(null);
-      docsQ.refetch();
-    },
-  });
-
-  const docs = docsQ.data || [];
-
+  const { projectId, canEdit } = useAppContext();
+  const [params, setUrl] = useUrlState();
+  const tab = params.get("tab") || "records";
   return (
     <AppShell
       title="Knowledge"
-      subtitle="Add files and code, and see how each one was split up and indexed."
+      subtitle="Everything this project knows. Agents and people read the same records."
+      actions={canEdit && projectId ? <Button onClick={() => setUrl({ new: "1" })}><Plus className="h-4 w-4" /> Write a record</Button> : undefined}
     >
-      <Card
-        className={`border-dashed transition-colors ${
-          dragActive ? "border-accent bg-[#141d2b]" : "border-[#2e3644]"
-        }`}
-      >
-        <label
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragActive(true);
-          }}
-          onDragLeave={() => setDragActive(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragActive(false);
-            handleFiles(e.dataTransfer.files);
-          }}
-          className="flex flex-col items-center justify-center py-6 cursor-pointer text-center gap-2"
-        >
-          <Upload className="h-5 w-5 text-accent" />
-          <div className="text-sm font-medium">
-            Drag & drop PDF, Markdown, DOCX, HTML, JSON, CSV, or Code files
-          </div>
-          <div className="text-xs text-muted">
-            Multiple files supported · Enqueued asynchronously via Redis/Dramatiq
-          </div>
-          <input
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => handleFiles(e.target.files)}
-          />
-        </label>
-        {uploadStatus && (
-          <div className="text-xs text-accent text-center pb-1">{uploadStatus}</div>
-        )}
-      </Card>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <Card className="space-y-2">
-          <h2 className="text-sm font-semibold">Documents ({docs.length})</h2>
-          <div className="space-y-1.5 max-h-[540px] overflow-y-auto">
-            {docs.map((d) => (
-              <div
-                key={d.id}
-                onClick={() => setSelectedDocId(d.id)}
-                className={`rounded border px-3 py-2 cursor-pointer ${
-                  d.id === selectedDocId
-                    ? "border-accent bg-[#162032]"
-                    : "border-line bg-well hover:border-[#343d4b]"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium truncate">{d.title}</span>
-                  <StatusBadge status={d.status} />
-                </div>
-                <div className="text-[11px] font-mono text-muted truncate mt-0.5">{d.filename}</div>
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        <Card className="lg:col-span-2 space-y-4">
-          {!selectedDocId ? (
-            <div className="text-xs text-muted py-12 text-center">
-              Select a document to inspect metadata, versions, content preview, and hierarchical chunks.
-            </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-                <div>
-                  <h2 className="text-sm font-semibold">
-                    {detailQ.data?.document?.title || "Loading..."}
-                  </h2>
-                  <div className="text-xs font-mono text-muted">
-                    {detailQ.data?.document?.filename} · {detailQ.data?.versions?.length || 0} version(s)
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => reprocess.mutate(selectedDocId)}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" /> Reprocess
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() => removeDoc.mutate(selectedDocId)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> Delete
-                  </Button>
-                </div>
-              </div>
-
-              <div>
-                <div className="text-[10px] uppercase text-muted mb-1">Content / Summary Preview</div>
-                <pre className="max-h-56 overflow-y-auto rounded border border-line bg-well p-3 text-xs whitespace-pre-wrap">
-                  {contentQ.data?.content || contentQ.data?.summary || "No preview available"}
-                </pre>
-              </div>
-
-              <div>
-                <div className="text-[10px] uppercase text-muted mb-1">
-                  Indexed Hierarchical Chunks ({chunksQ.data?.length || 0})
-                </div>
-                <div className="max-h-64 overflow-y-auto space-y-2">
-                  {(chunksQ.data || []).map((c: any) => (
-                    <div key={c.id} className="rounded border border-line bg-well p-2.5 text-xs space-y-1">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          <Badge tone="blue">{c.chunk_level}</Badge>
-                          <span className="font-mono text-[11px] text-muted">
-                            {(c.heading_path || []).join(" > ")}
-                          </span>
-                        </div>
-                        <span className="font-mono text-[11px] text-faint">{c.token_count} tok</span>
-                      </div>
-                      <div className="text-soft line-clamp-3">{c.content}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </>
-          )}
-        </Card>
+      <div className="mb-4 border-b border-line pb-2">
+        <Tabs
+          label="Knowledge"
+          value={tab}
+          onChange={(v) => setUrl({ tab: v === "records" ? null : v, id: null, q: null, kind: null, status: null, page: null })}
+          items={[{ value: "records", label: "Records" }, { value: "files", label: "Files" }, { value: "sessions", label: "Sessions" }]}
+        />
       </div>
+      {tab === "files" ? <Files /> : tab === "sessions" ? <Sessions /> : <Records />}
+      <NewRecord open={params.get("new") === "1"} onClose={() => setUrl({ new: null }, true)} onSaved={(id) => setUrl({ new: null, tab: null, id })} />
     </AppShell>
   );
 }

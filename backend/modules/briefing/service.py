@@ -8,7 +8,7 @@ from uuid import UUID
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database.models import Decision, Document, MemoryEvent, Project
+from backend.database.models import AgentTask, Decision, Document, MemoryEvent, Project
 from backend.modules.ingestion.chunker import count_tokens
 from backend.modules.memory.records import ParsedRecord, parse_record, shorten
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
@@ -175,6 +175,11 @@ async def project_brief(
     brief["counts"] = {
         "records": total,
         "files": files or 0,
+        "open_tasks": await session.scalar(
+            select(func.count()).select_from(AgentTask).where(
+                AgentTask.project_id == project_id, AgentTask.status.in_(tasks.OPEN)
+            )
+        ),
         "saved_this_week": await session.scalar(
             select(func.count()).select_from(MemoryEvent).where(*live, MemoryEvent.created_at >= week)
         ),

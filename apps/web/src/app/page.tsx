@@ -1,109 +1,159 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { Activity, Boxes, BrainCircuit, FileText, ListTodo, PlugZap, Scale, Share2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowRight } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useAppContext } from "@/components/Providers";
-import { StatusBadge } from "@/components/ui";
+import { Badge, Empty, ErrorNote, Loading, Progress, ago } from "@/components/ui";
 import { apiFetch } from "@/lib/api";
 
-export default function OverviewPage() {
-  const { workspaceId, projectId, projects } = useAppContext();
+/** "1a2b3c4d 2026-03-04 Title" as the brief writes it, taken apart again */
+function line(text: string) {
+  const m = /^([0-9a-f]{8}) (?:(\d{4}-\d{2}-\d{2}) )?(.*)$/s.exec(text);
+  return { id: m?.[1] ?? "", date: m?.[2], title: m?.[3] ?? text };
+}
 
-  const usageQ = useQuery({
-    queryKey: ["usage", workspaceId],
-    queryFn: () => apiFetch<any>("/v1/usage", { workspaceId }),
-    enabled: Boolean(workspaceId),
-  });
-  const tasksQ = useQuery({
-    queryKey: ["tasks", workspaceId, projectId],
-    queryFn: () => apiFetch<any[]>(`/v1/tasks?project_id=${projectId}`, { workspaceId }),
+function Section({ title, href, link, children }: { title: string; href?: string; link?: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <div className="mb-3 flex items-baseline justify-between gap-4">
+        <h2 className="display text-xl">{title}</h2>
+        {href && (
+          <Link href={href} className="shrink-0 text-[13px] text-muted underline-offset-4 hover:text-ink hover:underline">{link}</Link>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Lines({ items }: { items: string[] }) {
+  return (
+    <ul className="tile divide-y divide-line px-5">
+      {items.map((text) => {
+        const { id, date, title } = line(text);
+        return (
+          <li key={text}>
+            <Link href={`/knowledge?id=${id}`} className="group flex items-baseline justify-between gap-4 py-3.5">
+              <span className="text-[15px] leading-snug text-soft group-hover:text-ink">{title.charAt(0).toUpperCase() + title.slice(1)}</span>
+              {date && <span className="shrink-0 text-[13px] tabular-nums text-faint">{date}</span>}
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function FirstSteps({ hasProject }: { hasProject: boolean }) {
+  const steps = [
+    ...(hasProject ? [] : [{ title: "Make a project", text: "One project per product or piece of work.", href: "/settings?new=1" }]),
+    { title: "Connect your agent", text: "Copy one command into Claude Code, Cursor or another agent.", href: "/settings/agents" },
+    { title: "Add what you know", text: "Write a record, or drop in the files you already have.", href: "/knowledge?new=1" },
+    { title: "Ask a question", text: "See the same answer your agents get.", href: "/ask" },
+  ];
+  return (
+    <ol className="grid gap-3 md:grid-cols-3">
+      {steps.map((s, i) => (
+        <li key={s.title}>
+          <Link href={s.href} className="tile group flex h-full flex-col p-6 transition-colors hover:bg-raised">
+            <span className="display text-4xl text-accent">{i + 1}</span>
+            <span className="mt-8 text-lg font-semibold">{s.title}</span>
+            <span className="mt-1 text-sm leading-relaxed text-muted">{s.text}</span>
+          </Link>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export default function HomePage() {
+  const { workspaceId, projectId, projects, loading } = useAppContext();
+  const project = projects.find((p) => p.id === projectId);
+  const q = useQuery({
+    queryKey: ["brief", workspaceId, projectId],
+    queryFn: () => apiFetch<any>(`/v1/projects/${projectId}/brief?max_tokens=3000`),
     enabled: Boolean(workspaceId && projectId),
   });
+  const b = q.data;
+  const counts = b?.counts;
+  const empty = counts && !counts.records && !counts.files && !b.active_tasks;
 
-  const counts = usageQ.data?.counts || {};
-  const recentDocs: any[] = usageQ.data?.recent_documents || [];
-  const openTasks = (tasksQ.data || []).filter((t) => t.status === "active" || t.status === "blocked");
+  if (!loading && !project)
+    return (
+      <AppShell title="Welcome" subtitle="Gnapak remembers what your agents learn, so the next one does not start from zero.">
+        <FirstSteps hasProject={false} />
+      </AppShell>
+    );
 
-  const tiles = [
-    { label: "Documents", note: "Files and code you added", value: counts.documents ?? 0, href: "/knowledge", icon: FileText },
-    { label: "Facts", note: "Statements with a source", value: counts.facts ?? 0, href: "/explore", icon: BrainCircuit },
-    { label: "Decisions", note: "What was chosen, and why", value: counts.decisions ?? 0, href: "/explore", icon: Scale },
-    { label: "Entities", note: "Things and how they connect", value: counts.entities ?? 0, href: "/graph", icon: Share2 },
-    { label: "Open tasks", note: "Work waiting to be resumed", value: openTasks.length, href: "/tasks", icon: ListTodo },
-    { label: "Agents", note: "Connected over MCP", value: counts.active_mcp_connections ?? 0, href: "/connect", icon: PlugZap },
-    { label: "Queries", note: "Times memory was asked", value: usageQ.data?.retrieval?.total_queries ?? 0, href: "/analytics", icon: Activity },
-    { label: "Projects", note: "Separate bodies of memory", value: counts.projects ?? projects.length, href: "/projects", icon: Boxes },
-  ];
-  const verbs = [
-    { word: "Remember", href: "/knowledge" },
-    { word: "Recall", href: "/explore" },
-    { word: "Resume", href: "/tasks" },
+  const waiting = counts?.waiting_for_review ?? 0;
+  const open = counts?.open_tasks ?? 0;
+  const stats = [
+    { value: waiting, label: waiting === 1 ? "record waits for you" : "records wait for you", href: "/review", loud: waiting > 0 },
+    { value: open, label: open === 1 ? "task in progress" : "tasks in progress", href: "/tasks" },
+    { value: counts?.records ?? 0, label: "records in total", href: "/knowledge" },
+    { value: counts?.saved_this_week ?? 0, label: "saved this week", href: "/knowledge" },
   ];
 
   return (
-    <AppShell title="Your agents' memory" subtitle="Add knowledge once. Every agent and every session can find it again.">
-      <div className="grid grid-cols-1 sm:grid-cols-3">
-        {verbs.map((v) => (
-          <Link key={v.word} href={v.href} className="display stop rounded-tile py-10 text-center text-4xl transition-colors hover:bg-surface lg:text-6xl">
-            {v.word}
-          </Link>
-        ))}
-      </div>
+    <AppShell title={project?.name || "Home"} subtitle={project?.description || undefined}>
+      <ErrorNote error={q.error} />
+      {q.isLoading && <Loading />}
+      {empty && <FirstSteps hasProject />}
+      {b && !empty && (
+        <div className="space-y-12">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {stats.map((s) => (
+              <Link key={s.label} href={s.href} className="tile group p-5 transition-colors hover:bg-raised">
+                <div className={`display text-4xl tabular-nums ${s.loud ? "text-accent" : ""}`}>{s.value.toLocaleString()}</div>
+                <div className="mt-2 flex items-center justify-between gap-2 text-sm text-muted group-hover:text-ink">
+                  {s.label}
+                  <ArrowRight className="hidden h-4 w-4 shrink-0 text-faint sm:block" />
+                </div>
+              </Link>
+            ))}
+          </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {tiles.map((t) => {
-          const Icon = t.icon;
-          return (
-            <Link key={t.label} href={t.href} className="tile group p-4 transition-colors hover:bg-raised">
-              <div className="flex items-start justify-between">
-                <span className="rounded-[10px] border border-line bg-raised p-2 text-muted group-hover:text-accent">
-                  <Icon className="h-4 w-4" strokeWidth={1.6} />
-                </span>
-                <span className="display text-3xl">{t.value}</span>
+          <div className="grid gap-12 lg:grid-cols-2 lg:gap-8">
+            <Section title="In progress" href="/tasks" link="All tasks">
+              {!b.active_tasks && <Empty title="Nothing in progress">Agents add a task here when they start longer work.</Empty>}
+              <div className="space-y-2">
+                {(b.active_tasks || []).map((t: any) => {
+                  const [done, total] = t.progress.split("/").map(Number);
+                  return (
+                    <Link key={t.id} href={`/tasks?id=${t.id}`} className="tile block p-5 transition-colors hover:bg-raised">
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="text-[15px] font-semibold leading-snug">{t.title}</span>
+                        {t.blocked ? <Badge tone="red">Blocked</Badge> : t.stale ? <Badge tone="amber">Gone quiet</Badge> : null}
+                      </div>
+                      {t.next && <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-muted">Next: {t.next}</p>}
+                      <div className="mt-4"><Progress done={done} total={total} /></div>
+                      <div className="mt-2 flex justify-between gap-3 text-[13px] text-faint">
+                        <span>{done} of {total} steps</span>
+                        <span className="truncate">{t.worker ? `${t.worker}, ` : ""}{ago(`${t.last_activity}Z`)}</span>
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
-              <h3 className="mt-5 text-[13px] font-semibold">{t.label}</h3>
-              <p className="mt-0.5 text-[13px] text-faint">{t.note}</p>
-            </Link>
-          );
-        })}
-      </div>
+            </Section>
 
-      <div className="grid gap-10 pt-10 lg:grid-cols-2">
-        <section className="space-y-3">
-          <h2 className="display stop text-2xl">Pick up where you left off</h2>
-          {openTasks.length === 0 && <p className="text-sm text-muted">No open tasks in this project.</p>}
-          {openTasks.slice(0, 4).map((t) => (
-            <Link key={t.id} href="/tasks" className="tile block p-4 hover:bg-raised">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-sm font-semibold">{t.title}</span>
-                <span className="font-mono text-xs text-faint">
-                  {t.steps_done}/{t.steps_total}
-                </span>
-              </div>
-              <div className="mt-3 h-1 overflow-hidden rounded-full bg-raised">
-                <div className="h-full bg-accent" style={{ width: `${t.steps_total ? (t.steps_done / t.steps_total) * 100 : 0}%` }} />
-              </div>
-            </Link>
-          ))}
-        </section>
+            <Section title="Latest decisions" href="/knowledge?kind=decision" link="All decisions">
+              {b.decisions ? <Lines items={b.decisions.slice(0, 7)} /> : <Empty title="No decisions yet">They appear here with their date and reason.</Empty>}
+            </Section>
 
-        <section className="space-y-3">
-          <h2 className="display stop text-2xl">Recently added</h2>
-          {recentDocs.length === 0 && <p className="text-sm text-muted">Nothing uploaded yet.</p>}
-          {recentDocs.slice(0, 5).map((d) => (
-            <div key={d.id} className="tile flex items-center gap-3 p-4">
-              <FileText className="h-4 w-4 text-faint" strokeWidth={1.6} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold">{d.title}</div>
-                <div className="truncate font-mono text-[11px] text-faint">{d.filename}</div>
-              </div>
-              <StatusBadge status={d.status} />
-            </div>
-          ))}
-        </section>
-      </div>
+            {b.open_issues && (
+              <Section title="Problems" href="/knowledge?kind=issue" link="All problems"><Lines items={b.open_issues.slice(0, 6)} /></Section>
+            )}
+            {(b.rules || b.about) && (
+              <Section title="What agents read first" href="/ask" link="Try a question">
+                <Lines items={[...(b.rules || []), ...(b.about || [])].map((r: any) => `${r.id} ${r.title}`)} />
+              </Section>
+            )}
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }
