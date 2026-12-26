@@ -56,8 +56,8 @@ export default function MemoryExplorerPage() {
 
   return (
     <AppShell
-      title="Memory Explorer"
-      subtitle="Inspect, verify, reject, and bitemporally supersede facts, decisions, episodes, and events."
+      title="Memory"
+      subtitle="Check, confirm, reject or replace what has been remembered."
       actions={
         <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-xs">
           <option value="">All statuses</option>
@@ -70,7 +70,7 @@ export default function MemoryExplorerPage() {
         </Select>
       }
     >
-      <div className="flex flex-wrap gap-2 border-b border-[#232933] pb-2">
+      <div className="flex flex-wrap gap-2 border-b border-line pb-2">
         {[
           { k: "facts", label: `Facts (${facts.length})` },
           { k: "decisions", label: `Decisions (${decisions.length})` },
@@ -89,7 +89,7 @@ export default function MemoryExplorerPage() {
       </div>
 
       {supersedeId && (
-        <Card className="border-blue-800/60 space-y-2">
+        <Card className="border-accent/40 space-y-2">
           <div className="text-xs font-medium">Supersede Memory Record ({supersedeId})</div>
           <div className="flex gap-2">
             <Input
@@ -125,7 +125,7 @@ export default function MemoryExplorerPage() {
                 <div className="flex items-center gap-2">
                   <StatusBadge status={f.status} />
                   <Badge>{f.fact_type}</Badge>
-                  <span className="text-xs font-mono text-[#8b95a5]">{f.topic}</span>
+                  <span className="text-xs font-mono text-muted">{f.topic}</span>
                 </div>
                 <div className="flex gap-1.5">
                   <Button size="sm" variant="secondary" onClick={() => mutateMem.mutate({ id: f.id, operation: "verify" })}>
@@ -141,7 +141,7 @@ export default function MemoryExplorerPage() {
               </div>
               <div className="text-sm">{f.statement}</div>
               {f.evidence?.length > 0 && (
-                <div className="text-xs text-[#8b95a5] border-l-2 border-[#2a313d] pl-2.5">
+                <div className="text-xs text-muted border-l-2 border-line pl-2.5">
                   Evidence ({f.evidence[0].stance}): {f.evidence[0].excerpt}
                 </div>
               )}
@@ -168,8 +168,8 @@ export default function MemoryExplorerPage() {
                   </Button>
                 </div>
               </div>
-              <div className="text-xs text-[#cbd5e1]">{d.summary}</div>
-              {d.rationale && <div className="text-xs text-[#8b95a5]">Rationale: {d.rationale}</div>}
+              <div className="text-xs text-soft">{d.summary}</div>
+              {d.rationale && <div className="text-xs text-muted">Rationale: {d.rationale}</div>}
             </Card>
           ))}
         </div>
@@ -181,13 +181,13 @@ export default function MemoryExplorerPage() {
             <Card key={ep.id} className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-medium">
-                  {ep.title} <span className="text-xs font-mono text-[#8b95a5]">({ep.agent_name})</span>
+                  {ep.title} <span className="text-xs font-mono text-muted">({ep.agent_name})</span>
                 </div>
                 <StatusBadge status={ep.status} />
               </div>
-              <div className="text-xs text-[#cbd5e1]">{ep.summary || "Session active"}</div>
+              <div className="text-xs text-soft">{ep.summary || "Session active"}</div>
               {ep.unfinished_tasks?.length > 0 && (
-                <div className="text-xs text-amber-300">
+                <div className="text-xs text-amber-200">
                   Unfinished: {ep.unfinished_tasks.join(" · ")}
                 </div>
               )}
@@ -204,7 +204,7 @@ export default function MemoryExplorerPage() {
                 <div className="flex items-center gap-2">
                   <StatusBadge status={ev.validation_status} />
                   <Badge tone="blue">{ev.memory_type}</Badge>
-                  <span className="text-xs font-mono text-[#8b95a5]">{ev.operation}</span>
+                  <span className="text-xs font-mono text-muted">{ev.operation}</span>
                 </div>
                 <div className="text-sm">{ev.content}</div>
               </div>

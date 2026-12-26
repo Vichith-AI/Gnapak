@@ -36,7 +36,11 @@ from backend.database.models.tenant import (
     Workspace,
 )
 
+from backend.database.models.task import AgentTask, TaskEntry
+
 __all__ = [
+    "AgentTask",
+    "TaskEntry",
     "ApiKey",
     "AuditLog",
     "Chunk",

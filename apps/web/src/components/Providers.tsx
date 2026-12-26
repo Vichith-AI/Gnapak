@@ -9,7 +9,7 @@ import {
   setStoredToken,
   setStoredWorkspaceId,
 } from "@/lib/api";
-import { Button, Card, Input } from "@/components/ui";
+import { Button, Input } from "@/components/ui";
 
 interface Workspace {
   id: string;
@@ -50,8 +50,8 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, wsId: 
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("Developer");
-  const [workspaceName, setWorkspaceName] = useState("Vichith Core");
+  const [fullName, setFullName] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("My workspace");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -78,59 +78,92 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, wsId: 
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#0b0d10] p-4">
-      <Card className="w-full max-w-md p-6 space-y-5">
-        <div>
-          <div className="text-xs font-mono uppercase tracking-wider text-[#3b82f6]">
-            Gnapak · Context Engine
-          </div>
-          <h1 className="text-xl font-semibold mt-1">
-            {mode === "login" ? "Sign in to Context Console" : "Create Context Engine Account"}
-          </h1>
-          <p className="text-xs text-[#8b95a5] mt-1">
-            Persistent, source-grounded context infrastructure for AI agents.
+    <div className="flex min-h-screen flex-col">
+      <div className="flex items-center gap-2.5 px-6 py-5 sm:px-10">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/logo.png" alt="" className="h-9 w-9" />
+        <span className="display text-xl">gnapak</span>
+      </div>
+      <div className="grid flex-1 items-center gap-10 px-6 pb-16 sm:px-10 lg:grid-cols-2">
+        <MemoryLineArt />
+        <div className="rise mx-auto w-full max-w-sm">
+          <h1 className="display stop text-4xl">{mode === "login" ? "Log in to Gnapak" : "Create your account"}</h1>
+          <p className="mb-7 mt-3 text-sm text-muted">
+            {mode === "login"
+              ? "Welcome back. Your memory is where you left it."
+              : "You get a private workspace of your own."}
           </p>
-        </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form onSubmit={handleSubmit} className="space-y-4">
           {mode === "register" && (
             <>
-              <div>
-                <label className="block text-xs text-[#8b95a5] mb-1">Full Name</label>
-                <Input value={fullName} onChange={(e) => setFullName(e.target.value)} required />
-              </div>
-              <div>
-                <label className="block text-xs text-[#8b95a5] mb-1">Workspace Name</label>
-                <Input value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} required />
-              </div>
+              <label className="block text-[13px] text-muted">
+                Full name
+                <Input className="mt-2 !py-3" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+              </label>
+              <label className="block text-[13px] text-muted">
+                Workspace name
+                <Input className="mt-2 !py-3" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} required />
+              </label>
             </>
           )}
-          <div>
-            <label className="block text-xs text-[#8b95a5] mb-1">Email</label>
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-          </div>
-          <div>
-            <label className="block text-xs text-[#8b95a5] mb-1">Password</label>
-            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          </div>
-          {error && <div className="text-xs text-red-400 bg-red-950/40 border border-red-900/50 rounded p-2">{error}</div>}
-          <Button type="submit" disabled={loading} className="w-full">
-            {loading ? "Authenticating..." : mode === "login" ? "Sign In" : "Register & Create Workspace"}
+          <label className="block text-[13px] text-muted">
+            Email
+            <Input className="mt-2 !py-3" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          </label>
+          <label className="block text-[13px] text-muted">
+            Password
+            <Input
+              className="mt-2 !py-3"
+              type="password"
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </label>
+          {error && <div className="rounded-control bg-rose-400/10 p-3 text-xs text-rose-300">{error}</div>}
+          <Button type="submit" disabled={loading} className="!mt-6 w-full !py-3">
+            {loading ? "Just a moment…" : mode === "login" ? "Sign in" : "Create account"}
           </Button>
         </form>
 
-        <div className="flex items-center justify-between pt-2 border-t border-[#232933] text-xs text-[#8b95a5]">
-          <span>{mode === "login" ? "Need an account?" : "Already registered?"}</span>
-          <button
-            type="button"
-            className="text-[#3b82f6] hover:underline cursor-pointer"
-            onClick={() => setMode(mode === "login" ? "register" : "login")}
-          >
-            {mode === "login" ? "Create account" : "Sign in"}
-          </button>
+          <p className="mt-6 text-[13px] text-muted">
+            {mode === "login" ? "No account yet? " : "Already registered? "}
+            <button
+              type="button"
+              className="cursor-pointer font-semibold text-ink underline underline-offset-4"
+              onClick={() => setMode(mode === "login" ? "register" : "login")}
+            >
+              {mode === "login" ? "Create one" : "Log in"}
+            </button>
+          </p>
         </div>
-      </Card>
+      </div>
     </div>
+  );
+}
+
+/** The logo's three stacked bubbles and orbit, drawn as a single white line. */
+function MemoryLineArt() {
+  return (
+    <svg
+      viewBox="0 0 420 300"
+      className="draw mx-auto hidden w-full max-w-lg self-end lg:block"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <path pathLength="1" d="M0 262H150V215L112 196Q96 188 96 170V112Q96 86 120 96L196 128Q214 136 214 156V232Q214 252 196 262H420" />
+      <path pathLength="1" d="M136 103V80Q136 56 160 64L246 100Q262 108 262 128V200Q262 218 246 224L214 236" />
+      <path pathLength="1" d="M178 72V52Q178 28 204 36L292 76Q310 84 310 104V176Q310 194 292 198L262 204" />
+      <path pathLength="1" d="M96 152C40 178 50 204 130 190C216 176 330 138 360 106C378 86 352 74 310 82" />
+      <circle pathLength="1" cx="332" cy="130" r="7" />
+      <path pathLength="1" d="M152 130Q155 156 180 160Q155 164 152 190Q149 164 124 160Q149 156 152 130Z" />
+    </svg>
   );
 }
 

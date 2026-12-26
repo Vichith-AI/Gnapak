@@ -1,0 +1,14 @@
+[Unit]
+Description=Gnapak ingestion worker
+After=network.target postgresql.service redis-server.service
+
+[Service]
+User=gnapak
+WorkingDirectory=/opt/gnapak
+EnvironmentFile=/etc/gnapak.env
+ExecStart=/opt/gnapak/.venv/bin/python -m apps.workers.run --queues ingestion --threads 2
+Restart=on-failure
+MemoryMax=700M
+
+[Install]
+WantedBy=multi-user.target

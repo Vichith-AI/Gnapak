@@ -217,6 +217,17 @@ async def authenticate_user(*, email: str, password: str) -> tuple[User, str]:
         return user, token
 
 
+async def change_password(user_id: UUID, *, current: str, new: str) -> str:
+    """Change a password, ending every other signed-in session."""
+    async with system_session(bypass_rls=True) as session:
+        user = await session.get(User, user_id)
+        if user is None or not verify_password(current, user.password_hash):
+            raise AuthorizationError("Current password is incorrect")
+        user.password_hash = hash_password(new)
+        user.password_changed_at = datetime.now(UTC)
+        return create_access_token(user_id=user.id, email=user.email)
+
+
 async def resolve_bearer_credential(token: str) -> AuthPrincipal:
     """Resolve either an API key (`ctx_...`) or a JWT access token."""
     if token.startswith("ctx_"):
@@ -228,6 +239,9 @@ async def resolve_bearer_credential(token: str) -> AuthPrincipal:
         user = await session.scalar(select(User).where(User.id == user_id))
         if user is None or not user.is_active:
             raise AuthenticationError("User not found or inactive")
+        changed = user.password_changed_at
+        if changed is not None and payload.get("iat", 0) < int(changed.timestamp()):
+            raise AuthenticationError("Password changed; sign in again")
         return AuthPrincipal(
             kind="user",
             user_id=user.id,

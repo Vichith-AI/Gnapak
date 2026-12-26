@@ -6,7 +6,7 @@
 - **Origin & DNS Rebinding Protection**: `TransportSecuritySettings` validates `Host` and `Origin` headers.
 - **Permission Isolation**: Read-only API keys (`["read", "mcp"]`) are blocked from `record_memory`, `update_memory`, and `report_stale_context`.
 
-## Tools (10)
+## Tools (15)
 1. `search_context` — Multi-channel hybrid retrieval with RRF + reranking + citations.
 2. `get_project_context` — Immutable project snapshot + optional focused search.
 3. `get_entity_context` — Entity profile, facts, and direct relationships.
@@ -17,6 +17,11 @@
 8. `record_memory` — Idempotent write pipeline with conflict detection & provenance.
 9. `update_memory` — Verify, approve, reject, retract, or bitemporally supersede records.
 10. `report_stale_context` — Flag outdated/contradictory context with contradicting evidence.
+11. `list_projects` — Projects this credential can use; call it first to get a `project_id`.
+12. `create_task` — Start tracking multi-step work with a goal and ordered steps.
+13. `list_tasks` — Tracked tasks in a project.
+14. `resume_task` — Goal, plan, next step, open blockers, decisions and recent progress within a token budget.
+15. `update_task` — Log progress, decisions and blockers; change step status.
 
 ## Resources (6)
 - `context://projects/{id}/overview`

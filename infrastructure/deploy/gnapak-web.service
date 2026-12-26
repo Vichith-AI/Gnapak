@@ -1,0 +1,14 @@
+[Unit]
+Description=Gnapak web console
+After=network.target
+
+[Service]
+User=gnapak
+WorkingDirectory=/opt/gnapak/apps/web
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/npx next start -H 127.0.0.1 -p 3001
+Restart=on-failure
+MemoryMax=400M
+
+[Install]
+WantedBy=multi-user.target

@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     api_key_hmac_secret: str = "dev-api-key-hmac-secret-gnapak-context-engine-2026"
 
     auth_ip_rate_limit_rpm: int = 60
+    allow_registration: bool = True
+    # Set only when every request arrives through a proxy that sets it (e.g. cf-connecting-ip)
+    client_ip_header: str | None = None
     auth_account_rate_limit_rpm: int = 10
 
     database_url: str = "postgresql+asyncpg://gnapak_app:gnapak_dev_app@127.0.0.1:5432/gnapak"

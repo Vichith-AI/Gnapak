@@ -35,8 +35,8 @@ export default function RetrievalPlaygroundPage() {
 
   return (
     <AppShell
-      title="Retrieval Playground"
-      subtitle="Inspect query planning, hybrid channel candidates, RRF/reranking scores, latency, and citations."
+      title="Playground"
+      subtitle="Ask a question and see exactly what an agent would get back."
     >
       <Card className="space-y-3">
         <div className="flex flex-wrap gap-2">
@@ -83,7 +83,7 @@ export default function RetrievalPlaygroundPage() {
                   <Badge>{res.tokens_used} tokens</Badge>
                 </div>
               </div>
-              <pre className="whitespace-pre-wrap text-xs rounded border border-[#232933] bg-[#0d1014] p-3 text-[#e2e8f0]">
+              <pre className="whitespace-pre-wrap text-xs rounded border border-line bg-well p-3 text-[#e2e8f0]">
                 {res.answer}
               </pre>
             </Card>
@@ -92,12 +92,12 @@ export default function RetrievalPlaygroundPage() {
               <h2 className="text-sm font-semibold">Source Citations ({res.citations?.length || 0})</h2>
               <div className="space-y-2">
                 {(res.citations || []).map((c: any, idx: number) => (
-                  <div key={idx} className="rounded border border-[#232933] bg-[#0d1014] p-2.5 text-xs space-y-1">
+                  <div key={idx} className="rounded border border-line bg-well p-2.5 text-xs space-y-1">
                     <div className="flex items-center justify-between font-mono text-[11px] text-[#60a5fa]">
                       <span>{c.filename || c.evidence_type || "memory_event"}</span>
                       <span>{(c.heading_path || []).join(" > ")}</span>
                     </div>
-                    <div className="text-[#cbd5e1]">{c.excerpt}</div>
+                    <div className="text-soft">{c.excerpt}</div>
                   </div>
                 ))}
               </div>
@@ -120,33 +120,33 @@ export default function RetrievalPlaygroundPage() {
             {res.debug && (
               <>
                 <div>
-                  <div className="text-[10px] uppercase text-[#8b95a5] mb-1">Total Latency</div>
+                  <div className="text-[10px] uppercase text-muted mb-1">Total Latency</div>
                   <div className="text-lg font-mono font-semibold">{res.debug.total_latency_ms} ms</div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase text-[#8b95a5] mb-1">Per-Stage Latency (ms)</div>
+                  <div className="text-[10px] uppercase text-muted mb-1">Per-Stage Latency (ms)</div>
                   <div className="space-y-1">
                     {Object.entries(res.debug.stage_latencies_ms || {}).map(([k, v]) => (
                       <div key={k} className="flex justify-between font-mono">
-                        <span className="text-[#8b95a5]">{k}</span>
+                        <span className="text-muted">{k}</span>
                         <span>{String(v)} ms</span>
                       </div>
                     ))}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase text-[#8b95a5] mb-1">Channel Candidates</div>
+                  <div className="text-[10px] uppercase text-muted mb-1">Channel Candidates</div>
                   <div className="space-y-1">
                     {Object.entries(res.debug.candidate_counts || {}).map(([k, v]) => (
                       <div key={k} className="flex justify-between font-mono">
-                        <span className="text-[#8b95a5]">{k}</span>
+                        <span className="text-muted">{k}</span>
                         <span>{String(v)}</span>
                       </div>
                     ))}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase text-[#8b95a5] mb-1">Top Reranked IDs</div>
+                  <div className="text-[10px] uppercase text-muted mb-1">Top Reranked IDs</div>
                   <div className="space-y-1">
                     {(res.debug.reranked_top || []).slice(0, 6).map((r: any) => (
                       <div key={r.id} className="flex justify-between font-mono text-[11px]">

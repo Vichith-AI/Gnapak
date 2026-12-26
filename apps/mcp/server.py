@@ -35,6 +35,7 @@ from backend.modules.memory.service import (
     report_stale_context as svc_report_stale,
     update_or_supersede_memory as svc_update_memory,
 )
+from backend.modules.projects.service import list_projects as svc_list_projects
 from backend.modules.retrieval.engine import hybrid_search
 from backend.modules.security.service import (
     AuthPrincipal,
@@ -44,6 +45,8 @@ from backend.modules.security.service import (
     resolve_bearer_credential,
 )
 from backend.modules.snapshots.service import get_current_snapshot
+from backend.modules.tasks import service as svc_tasks
+from backend.modules.workspaces.service import list_user_workspaces
 from backend.providers.storage.service import get_storage_provider
 
 
@@ -150,8 +153,9 @@ def create_mcp_server() -> MCPServer:
         version="0.1.0",
         instructions=(
             "Persistent, source-grounded, temporally aware context infrastructure for AI agents. "
-            "Use search_context, get_project_context, get_decisions, and get_session_history at session start, "
-            "and record_memory to persist verified discoveries and unfinished tasks before finishing."
+            "Start with list_projects, then list_tasks and resume_task to continue earlier work; use "
+            "search_context before assuming anything about the project. While working, log progress, "
+            "decisions and blockers with update_task, and durable knowledge with record_memory."
         ),
         token_verifier=GnapakTokenVerifier(),
         auth=AuthSettings(
@@ -163,7 +167,7 @@ def create_mcp_server() -> MCPServer:
     )
 
     # ------------------------------------------------------------------
-    # 10 MCP TOOLS
+    # MCP TOOLS
     # ------------------------------------------------------------------
 
     @mcp.tool(
@@ -472,6 +476,88 @@ def create_mcp_server() -> MCPServer:
                 issue_type=issue_type,
                 explanation=explanation,
                 supporting_evidence=supporting_evidence,
+            )
+
+    @mcp.tool(description="List the projects this credential can use. Call first to get a project_id.")
+    async def list_projects() -> dict[str, Any]:
+        principal = _principal_from_context()
+        found: list[dict[str, Any]] = []
+        for workspace, _ in await list_user_workspaces(principal):
+            async with tenant_session(workspace.id) as session:
+                for p in await svc_list_projects(session, workspace.id, principal=principal):
+                    found.append({"project_id": str(p.id), "name": p.name, "description": p.description,
+                                  "workspace": workspace.name})
+        return {"projects": found}
+
+    @mcp.tool(
+        description=(
+            "Start tracking a multi-step piece of work so any later session can continue it. "
+            "Give the goal and an ordered list of steps."
+        )
+    )
+    async def create_task(
+        project_id: str, title: str, goal: str = "", steps: list[str] | None = None
+    ) -> dict[str, Any]:
+        principal = _principal_from_context()
+        pid = UUID(project_id)
+        ws_id = await _resolve_workspace_for_project(principal, pid)
+        await authorize_workspace(principal, ws_id, min_role="member", required_scope="write")
+        async with tenant_session(ws_id) as session:
+            return await svc_tasks.create_task(
+                session, workspace_id=ws_id, project_id=pid, principal=principal,
+                title=title, goal=goal, steps=steps,
+            )
+
+    @mcp.tool(description="List tracked tasks in a project (status: active, blocked, done, abandoned).")
+    async def list_tasks(project_id: str, status: str | None = None) -> dict[str, Any]:
+        principal = _principal_from_context()
+        pid = UUID(project_id)
+        ws_id = await _resolve_workspace_for_project(principal, pid)
+        async with tenant_session(ws_id) as session:
+            items = await svc_tasks.list_tasks(
+                session, workspace_id=ws_id, project_id=pid, principal=principal, status=status
+            )
+        return {"tasks": items}
+
+    @mcp.tool(
+        description=(
+            "Get what is needed to continue a task: goal, plan, next step, open blockers, decisions "
+            "and recent progress. Call this at the start of a session."
+        )
+    )
+    async def resume_task(project_id: str, task_id: str, max_tokens: int = 3000) -> dict[str, Any]:
+        principal = _principal_from_context()
+        ws_id = await _resolve_workspace_for_project(principal, UUID(project_id))
+        async with tenant_session(ws_id) as session:
+            return await svc_tasks.resume_task(
+                session, workspace_id=ws_id, principal=principal, task_id=UUID(task_id),
+                max_tokens=max(500, min(max_tokens, 16000)),
+            )
+
+    @mcp.tool(
+        description=(
+            "Record progress on a task as you go. kind: progress, decision, blocker or handoff. "
+            "step_updates: [{id, status, note}] with status pending, in_progress, done or skipped."
+        )
+    )
+    async def update_task(
+        project_id: str,
+        task_id: str,
+        note: str | None = None,
+        kind: str = "progress",
+        step_updates: list[dict[str, Any]] | None = None,
+        add_steps: list[str] | None = None,
+        resolve_blockers: list[str] | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        principal = _principal_from_context()
+        ws_id = await _resolve_workspace_for_project(principal, UUID(project_id))
+        await authorize_workspace(principal, ws_id, min_role="member", required_scope="write")
+        async with tenant_session(ws_id) as session:
+            return await svc_tasks.update_task(
+                session, workspace_id=ws_id, principal=principal, task_id=UUID(task_id), note=note,
+                kind=kind, step_updates=step_updates, add_steps=add_steps,
+                resolve_blockers=resolve_blockers, status=status,
             )
 
     # ------------------------------------------------------------------

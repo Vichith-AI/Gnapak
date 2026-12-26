@@ -70,13 +70,13 @@ export default function ProjectsPage() {
                 onClick={() => setProjectId(p.id)}
                 className={`w-full text-left rounded border px-3 py-2 cursor-pointer transition-colors ${
                   p.id === projectId
-                    ? "border-[#3b82f6] bg-[#162032]"
-                    : "border-[#232933] bg-[#0d1014] hover:border-[#343d4b]"
+                    ? "border-accent bg-[#162032]"
+                    : "border-line bg-well hover:border-[#343d4b]"
                 }`}
               >
                 <div className="text-sm font-medium">{p.name}</div>
-                <div className="text-xs text-[#8b95a5] line-clamp-2">{p.description || p.slug}</div>
-                <div className="text-[10px] font-mono text-[#6e7787] mt-1">{p.id}</div>
+                <div className="text-xs text-muted line-clamp-2">{p.description || p.slug}</div>
+                <div className="text-[10px] font-mono text-faint mt-1">{p.id}</div>
               </button>
             ))}
           </div>
@@ -88,7 +88,7 @@ export default function ProjectsPage() {
               <h2 className="text-sm font-semibold">
                 Project State Snapshot {snap ? `(v${snap.version_number})` : ""}
               </h2>
-              <p className="text-xs text-[#8b95a5]">{snap?.current_status || "Select a project"}</p>
+              <p className="text-xs text-muted">{snap?.current_status || "Select a project"}</p>
             </div>
             {projectId && (
               <Button
@@ -105,17 +105,17 @@ export default function ProjectsPage() {
           {snap && (
             <div className="space-y-3 text-xs">
               <div>
-                <div className="text-[#8b95a5] uppercase text-[10px] mb-1">Overview</div>
-                <div className="rounded bg-[#0d1014] border border-[#232933] p-2.5">{snap.overview}</div>
+                <div className="text-muted uppercase text-[10px] mb-1">Overview</div>
+                <div className="rounded bg-well border border-line p-2.5">{snap.overview}</div>
               </div>
               <div>
-                <div className="text-[#8b95a5] uppercase text-[10px] mb-1">Architecture Summary</div>
-                <pre className="whitespace-pre-wrap rounded bg-[#0d1014] border border-[#232933] p-2.5 text-[#cbd5e1]">
+                <div className="text-muted uppercase text-[10px] mb-1">Architecture Summary</div>
+                <pre className="whitespace-pre-wrap rounded bg-well border border-line p-2.5 text-soft">
                   {snap.architecture_summary}
                 </pre>
               </div>
               <div>
-                <div className="text-[#8b95a5] uppercase text-[10px] mb-1">Tech Stack</div>
+                <div className="text-muted uppercase text-[10px] mb-1">Tech Stack</div>
                 <div className="flex flex-wrap gap-1.5">
                   {(snap.tech_stack || []).map((t: string) => (
                     <Badge key={t} tone="blue">{t}</Badge>
@@ -124,12 +124,12 @@ export default function ProjectsPage() {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <div className="text-[#8b95a5] uppercase text-[10px] mb-1">
+                  <div className="text-muted uppercase text-[10px] mb-1">
                     Key Decisions ({snap.key_decisions?.length || 0})
                   </div>
                   <div className="space-y-1.5">
                     {(snap.key_decisions || []).slice(0, 5).map((d: any) => (
-                      <div key={d.id} className="rounded border border-[#232933] bg-[#0d1014] p-2">
+                      <div key={d.id} className="rounded border border-line bg-well p-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium truncate">{d.title}</span>
                           <StatusBadge status={d.status} />
@@ -139,7 +139,7 @@ export default function ProjectsPage() {
                   </div>
                 </div>
                 <div>
-                  <div className="text-[#8b95a5] uppercase text-[10px] mb-1">
+                  <div className="text-muted uppercase text-[10px] mb-1">
                     Known Issues & Active Work
                   </div>
                   <div className="space-y-1.5">
@@ -149,7 +149,7 @@ export default function ProjectsPage() {
                       </div>
                     ))}
                     {(snap.active_work || []).map((w: any, idx: number) => (
-                      <div key={idx} className="rounded border border-[#232933] bg-[#0d1014] p-2">
+                      <div key={idx} className="rounded border border-line bg-well p-2">
                         {w.description}
                       </div>
                     ))}

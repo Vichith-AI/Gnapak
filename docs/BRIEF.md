@@ -34,11 +34,18 @@ sessions; any agent can then ask it questions and write back what it learned.
   past sessions and, for some questions, the project snapshot.
 - Results are merged, re-scored and cut to the token budget, with a source for each item.
 
-**Ways in:** MCP over HTTP (10 tools such as `search_context` and `record_memory`), a REST API,
+**Long tasks:** an agent creates a task with a goal and steps, logs progress, decisions and blockers
+as it works, and a later session calls `resume_task` to get the next step and what led there.
+
+**Explore:** the console searches facts, decisions, documents, notes, sessions and tasks together,
+ranked, with linked entities. You can edit, verify, mark stale or remove what is wrong. Correcting a
+fact does not rewrite the document it came from; edit the document too.
+
+**Ways in:** MCP over HTTP (15 tools such as `search_context` and `resume_task`), a REST API,
 Python and TypeScript clients, and a web console.
 
-**Access:** each workspace is isolated. API keys can be limited to one project and to read, write or
-admin.
+**Access:** each account gets its own workspace, and an agent sees only what its API key's workspace
+holds. Keys can be limited to one project and to read, write or admin.
 
 ## What it needs
 
@@ -56,7 +63,7 @@ admin.
 
 ```bash
 cp .env.example .env
-pip install -e ".[dev]"
+pip install -e ".[dev,local-models]"
 alembic upgrade head
 uvicorn apps.api.main:app --port 8000
 uvicorn apps.mcp.server:app --port 8001
@@ -89,25 +96,26 @@ front, use S3 storage, and set `ALLOWED_ORIGINS` and `MCP_PUBLIC_URL`.
 ## Will it help agents retrieve context?
 
 **For memory across sessions and agents: yes, in function.** Decisions, unfinished tasks and earlier
-findings survive the session and another agent can read them. An automated test does this with two
-MCP sessions. Whether real agents then make better decisions has not been measured.
+findings survive the session and another agent can read them. An automated test does this with
+separate MCP sessions. Whether real agents then make better decisions has not been measured.
 
-**For finding things in a codebase the agent can already read: not yet.** This repository was indexed
-(83 files, about 117,000 tokens) through the real API and worker, then asked 20 questions:
+**For finding things in a codebase the agent can already read: no, not as tested.** This repository
+was indexed through the real API and worker, then asked 20 questions:
 
 | Correct file ranked in | top 1 | top 3 | top 5 | top 10 |
 |---|---|---|---|---|
-| Gnapak | 8/20 | 14/20 | 14/20 | 16/20 |
-| Plain keyword ranking | 10/20 | 14/20 | 14/20 | 17/20 |
+| Gnapak | 5/20 | 11/20 | 11/20 | 12/20 |
+| Plain keyword ranking | 8/20 | 13/20 | 15/20 | 17/20 |
 
-Reproduce with `python scripts/benchmark_repo.py`.
+An earlier run on 83 files (before the task and explorer code) had the two level at 14/20 in the top
+five. With 92 files Gnapak fell behind. Reproduce with `python scripts/benchmark_repo.py`.
 
 Read these numbers with care:
 
 - They use the word-matching stand-ins, **not the real models**. Meaning-based search is the main
   reason to expect better than keyword ranking, and it has not been tried.
 - The questions were written by the same author as the fixes, and ranking was improved after a first
-  run (11/20 in the top 5), so they are if anything optimistic.
+  run (11/20 in the top 5).
 - Answers averaged close to the 4,000-token budget, while the file that held the answer was typically
   about 1,700 tokens. Ask for less with `max_tokens`.
 - Retrieval never says "I don't know": an unanswerable question still returns the closest material.
@@ -116,8 +124,15 @@ The separate 100-question test on 8 small documents finds the right file and fac
 That corpus is small enough for an agent to read whole, so it guards against regressions and does not
 show usefulness.
 
-**Verdict:** worth using as shared project memory. Do not expect it to beat grep for code search until
-it has been measured with real embeddings.
+**Verdict:** worth using as shared project memory. Use grep for code search until Gnapak has been
+measured with real embeddings.
+
+## Server size
+
+Measured on Windows after indexing 92 files, with the stand-in models: API 132 MB, MCP server
+100 MB, worker 241 MB, web 92 MB, Redis 15 MB, PostgreSQL about 200 MB or less. Allow about 1 GB
+with headroom; Linux figures will differ. With hosted embeddings this fits beside another app on an
+8 GB server. Local BGE models need several GB more. Setup steps are in [deployment.md](deployment.md).
 
 ## Known gaps
 
@@ -128,4 +143,5 @@ it has been measured with real embeddings.
   server: the application role can switch the bypass on itself.
 - Memory and document writes in one project wait for each other, which will be slow with an LLM
   extractor.
-- No password reset, token refresh, CI pipeline or cloud deployment scripts.
+- No email verification, password reset, token refresh or per-account usage limits.
+- No CI pipeline. The server setup in `deployment.md` has not been run on a real server.

@@ -16,6 +16,6 @@ COPY backend ./backend
 COPY apps ./apps
 
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir .
+    pip install --no-cache-dir ".[local-models]"
 
 EXPOSE 8000 8001

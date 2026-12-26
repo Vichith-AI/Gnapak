@@ -1,0 +1,14 @@
+[Unit]
+Description=Gnapak API
+After=network.target postgresql.service redis-server.service
+
+[Service]
+User=gnapak
+WorkingDirectory=/opt/gnapak
+EnvironmentFile=/etc/gnapak.env
+ExecStart=/opt/gnapak/.venv/bin/uvicorn apps.api.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+MemoryMax=500M
+
+[Install]
+WantedBy=multi-user.target

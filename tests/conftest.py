@@ -35,6 +35,8 @@ async def clean_test_db():
                 """
                 TRUNCATE TABLE
                     usage_records,
+                    task_entries,
+                    agent_tasks,
                     retrieval_logs,
                     audit_logs,
                     context_snapshots,

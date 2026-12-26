@@ -73,7 +73,7 @@ export default function WorkspacesPage() {
   return (
     <AppShell title="Workspaces" subtitle="Manage tenant isolation boundaries, workspaces, and RBAC members.">
       {msg && (
-        <div className="text-xs px-3 py-2 rounded border border-blue-800/60 bg-blue-950/40 text-blue-200">
+        <div className="text-xs px-3 py-2 rounded border border-accent/40 bg-blue-950/40 text-blue-200">
           {msg}
         </div>
       )}
@@ -92,16 +92,16 @@ export default function WorkspacesPage() {
             </Button>
           </div>
 
-          <div className="pt-3 border-t border-[#232933] space-y-2">
-            <div className="text-xs font-medium text-[#8b95a5]">Your Workspaces</div>
+          <div className="pt-3 border-t border-line space-y-2">
+            <div className="text-xs font-medium text-muted">Your Workspaces</div>
             {workspaces.map((ws) => (
               <div
                 key={ws.id}
-                className="flex items-center justify-between rounded border border-[#232933] bg-[#0d1014] px-3 py-2"
+                className="flex items-center justify-between rounded border border-line bg-well px-3 py-2"
               >
                 <div>
                   <div className="text-sm font-medium">{ws.name}</div>
-                  <div className="text-[11px] font-mono text-[#6e7787]">{ws.id}</div>
+                  <div className="text-[11px] font-mono text-faint">{ws.id}</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge tone="blue">{ws.role || "member"}</Badge>
@@ -133,8 +133,8 @@ export default function WorkspacesPage() {
             </Button>
           </div>
 
-          <div className="pt-3 border-t border-[#232933] space-y-2">
-            <div className="text-xs font-medium text-[#8b95a5]">Add Member by Email</div>
+          <div className="pt-3 border-t border-line space-y-2">
+            <div className="text-xs font-medium text-muted">Add Member by Email</div>
             <div className="flex gap-2">
               <Input
                 placeholder="teammate@company.com"
@@ -158,12 +158,12 @@ export default function WorkspacesPage() {
             )}
           </div>
 
-          <div className="divide-y divide-[#232933]">
+          <div className="divide-y divide-line">
             {(membersQ.data || []).map((m) => (
               <div key={m.user_id} className="py-2 flex items-center justify-between gap-2">
                 <div>
                   <div className="text-sm">{m.full_name}</div>
-                  <div className="text-xs text-[#8b95a5]">{m.email}</div>
+                  <div className="text-xs text-muted">{m.email}</div>
                 </div>
                 <Select
                   value={m.role}

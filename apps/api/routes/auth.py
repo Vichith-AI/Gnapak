@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Request, status
+from pydantic import BaseModel, Field
 
 from apps.api.deps import get_current_principal, get_request_id
 from apps.api.schemas import (
@@ -11,9 +12,11 @@ from apps.api.schemas import (
     WorkspaceOut,
 )
 from backend.core.config import get_settings
+from backend.core.exceptions import AuthorizationError
 from backend.modules.security.service import (
     AuthPrincipal,
     authenticate_user,
+    change_password,
     check_rate_limit,
     register_user,
 )
@@ -26,6 +29,8 @@ async def _throttle(request: Request, email: str) -> None:
     """Limit credential guessing per source address and per (address, account)."""
     settings = get_settings()
     ip = request.client.host if request.client else "unknown"
+    if settings.client_ip_header:
+        ip = request.headers.get(settings.client_ip_header, ip)[:64]
     await check_rate_limit(f"auth:ip:{ip}", settings.auth_ip_rate_limit_rpm)
     await check_rate_limit(f"auth:acct:{ip}:{email.lower()}", settings.auth_account_rate_limit_rpm)
 
@@ -36,6 +41,8 @@ async def register(
     request: Request,
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[AuthResponse]:
+    if not get_settings().allow_registration:
+        raise AuthorizationError("Sign-up is closed; ask an administrator for an account")
     await _throttle(request, payload.email)
     user, ws, token = await register_user(
         email=payload.email,
@@ -98,6 +105,27 @@ async def login(
         ),
         meta=ResponseMeta(request_id=request_id),
     )
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+@router.post("/password", response_model=ApiEnvelope[dict])
+async def change_password_route(
+    payload: ChangePasswordRequest,
+    request: Request,
+    principal: AuthPrincipal = Depends(get_current_principal),
+    request_id: str = Depends(get_request_id),
+) -> ApiEnvelope[dict]:
+    if principal.kind != "user":
+        raise AuthorizationError("API keys cannot change a password")
+    await _throttle(request, principal.email or "")
+    token = await change_password(
+        principal.user_id, current=payload.current_password, new=payload.new_password
+    )
+    return ApiEnvelope(data={"access_token": token}, meta=ResponseMeta(request_id=request_id))
 
 
 @router.get("/me", response_model=ApiEnvelope[dict])

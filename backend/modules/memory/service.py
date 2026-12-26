@@ -7,7 +7,12 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.exceptions import AuthorizationError, NotFoundError, ValidationError
+from backend.core.exceptions import (
+    AuthorizationError,
+    ConflictError,
+    NotFoundError,
+    ValidationError,
+)
 from backend.database.models import (
     Decision,
     Entity,
@@ -550,6 +555,28 @@ def _require_reviewer_for_trusted(principal: AuthPrincipal, status: str) -> None
         raise AuthorizationError("Changing approved knowledge requires a human user or admin key")
 
 
+async def _refuse_if_replaced(session: AsyncSession, operation: str, memory_id: UUID) -> None:
+    for model in (Fact, Decision):
+        row = await session.get(model, memory_id)
+        if row is not None and row.superseded_by_id is not None:
+            raise ConflictError("This record was already replaced; change the newer version instead")
+
+
+async def _retire_knowledge_from_memory(session: AsyncSession, event_id: UUID, now: datetime) -> None:
+    """Facts and decisions read out of a withdrawn note go with it, unless approved since."""
+    for model in (Fact, Decision):
+        rows = await session.scalars(
+            select(model).where(
+                model.metadata_["memory_event_id"].astext == str(event_id),
+                model.status == "proposed",
+                model.valid_to.is_(None),
+            )
+        )
+        for row in rows:
+            row.status = "retracted"
+            row.valid_to = now
+
+
 async def update_or_supersede_memory(
     session: AsyncSession,
     *,
@@ -567,6 +594,7 @@ async def update_or_supersede_memory(
         raise AuthorizationError("Only a human user or admin key can approve or verify memory")
 
     # Locate target across Fact, Decision, or MemoryEvent
+    await _refuse_if_replaced(session, operation, memory_id)
     fact = await session.scalar(select(Fact).where(Fact.id == memory_id, Fact.workspace_id == workspace_id))
     if fact is not None:
         await authorize_project_in_session(session, principal, workspace_id, fact.project_id, required_scope="write")
@@ -713,8 +741,28 @@ async def update_or_supersede_memory(
             ev.validation_status = "approved"
         elif operation in {"reject", "retract"}:
             ev.validation_status = "rejected"
+        elif operation == "supersede":
+            if not replacement_content or not replacement_content.strip():
+                raise ValidationError("replacement_content is required for supersede operation")
+            replacement = MemoryEvent(
+                workspace_id=workspace_id,
+                project_id=ev.project_id,
+                episode_id=ev.episode_id,
+                memory_type=ev.memory_type,
+                operation="supersede",
+                content=replacement_content.strip(),
+                evidence=evidence or [],
+                validation_status="approved" if principal.can_review else "pending",
+                submitted_by=principal.actor_id,
+                metadata_={"supersedes_id": str(ev.id), "reason": reason},
+            )
+            session.add(replacement)
+            await session.flush()
+            ev.validation_status = "superseded"
         else:
-            raise ValidationError("Memory events only support approve/verify/reject/retract")
+            raise ValidationError(f"Unsupported operation '{operation}'")
+        if ev.validation_status in {"rejected", "superseded"}:
+            await _retire_knowledge_from_memory(session, ev.id, now)
         await record_audit_log(
             session,
             principal=principal,
@@ -726,7 +774,12 @@ async def update_or_supersede_memory(
             details={"reason": reason},
         )
         await invalidate_snapshot(session, ev.project_id)
-        return {"id": str(ev.id), "record_type": "memory_event", "status": ev.validation_status, "replacement_id": None}
+        return {
+            "id": str(ev.id),
+            "record_type": "memory_event",
+            "status": ev.validation_status,
+            "replacement_id": str(replacement.id) if operation == "supersede" else None,
+        }
 
     raise NotFoundError("Memory record not found")
 
