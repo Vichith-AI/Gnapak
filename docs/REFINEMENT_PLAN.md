@@ -13,13 +13,15 @@ Half of each set is for tuning. The other half is only for checking that the tun
 
 | Measure (asking for at most 1,500 tokens) | Private, before | Sample, before | Private, after | Sample, after |
 |---|---|---|---|---|
-| Right record first | 23% | 36% | | |
-| Right record in the top 3 | 43% | 79% | | |
-| Right record first, held-out half | 21% | 29% | | |
-| Says "not known" when it is not | 0 of 6 | 0 of 6 | | |
-| Median answer length, tokens | 5,876 | 3,792 | | |
-| Longest answer, tokens | 8,002 | 6,285 | | |
-| Tokens returned by saving every record | 63,914 | 3,163 | | |
+| Right record first | 23% | 36% | 77% | 90% |
+| Right record in the top 3 | 43% | 79% | 84% | 98% |
+| Right record first, held-out half | 21% | 29% | 71% | 95% |
+| Says "not known" when it is not | 0 of 6 | 0 of 6 | 6 of 6 | 6 of 6 |
+| Wrongly says "not known" | 0 of 56 | 0 of 42 | 2 of 56 | 3 of 42 |
+| Median answer length, tokens | 5,876 | 3,792 | 614 | 141 |
+| Longest answer, tokens | 8,002 | 6,285 | 1,319 | 859 |
+| Tokens returned by saving every record | 63,914 | 3,163 | 4,076 | 2,232 |
+| Median time to answer | 60 ms | 48 ms | 142 ms | 98 ms |
 
 ## Order of work
 
@@ -103,9 +105,73 @@ Half of each set is for tuning. The other half is only for checking that the tun
 
 ## Where the work stands
 
-See the bottom of this file and the task in Gnapak.
+Handover written 2026-12-26. Everything is on the branch `refine/knowledge-and-handover`, on one computer only:
+not pushed, no pull request, nothing deployed, no live database changed.
 
-| Step | State |
-|---|---|
-| Audit, plan, question sets | Done |
-| Search and stored records | Next |
+### The goal
+
+An agent that has never seen a project asks plain questions and gets the right record first, in a short answer.
+It can take over another agent's task without help. A person can find, read, check and approve knowledge easily
+in the console. All tests pass, the docs match, and the founder has this plan, the scores before and after, what
+is still weak, and the deploy steps.
+
+The "after" scores and the full test run (52 passed) are from this branch at `06ffb26`. Both use the built-in word
+search and test vectors, not a real meaning model.
+
+### Built
+
+| Part | State | Commits |
+|---|---|---|
+| Search by whole record, says when it does not know | Built, tested | `1d351f7` |
+| Whole records, titles, dates, reasons, no false conflicts, short answers, clear tool errors | Built, tested | `fae764f` |
+| Project brief, task scope, refs, worker, stale warning, handover, bulk review in the API | Built, tested | `fae764f` |
+| Two holes closed: a write key could get round approval by flagging, or by replacing | Built, tested | `fae764f` |
+| Search in very large projects, migration `0003` | Built; its downgrade was not run in the final form | `a787b08` |
+| Next.js 15.5.31 | Built; production build passes, `npm audit` is clean | `6744c34` |
+| Files held by a worker that died return to the queue | Seen working by hand, no automatic test | `fa98a36` |
+| Written titles survive a correction; Python and TypeScript clients cover briefs, review and tasks | Tested, except that the TypeScript client is only type-checked | `8ee8038` |
+| Console redesign: Home, Knowledge, Review, Tasks, Ask, Map, Settings | Built, see below | `06ffb26` |
+
+Large test, 30,000 invented records, words only: right record first 81%, in the top 3 86%, says "not known" 4 of 6.
+Median search 440 ms before the index work and 174 ms after. Saving a record 1,078 ms before, 200 to 242 ms after.
+Search by meaning found all of the true ten nearest at 1,500, 6,000 and 12,000 vectors.
+
+### Checked in the browser
+
+Every page except Account at 1440 pixels; Home, Knowledge, Review, Connect an agent and the menu at 375 pixels.
+Flows: make a project, report, correct, approve four at once, make a key, tick a step, add a note, quick search,
+expired sign-in, upload and read a file.
+
+### Not checked yet
+
+- Tasks, Ask, Map, People, Usage, Account, file reader and dialogs at 375 pixels.
+- Adding a person, changing a role, renaming, editing and deleting a project, revoking a key, changing the password.
+- Editing and deleting a file, the title field in "Correct", making a task, the Sessions tab with content.
+- What a viewer (read only) sees; the sign-in page for agents (`/oauth/authorize`) with the new styles.
+- Keyboard use and contrast. There are no automatic console tests.
+
+### Still to build
+
+1. The project brief takes about 0.6 s with 30,000 records; it is the slowest page.
+2. A sentence taken from a file is stored as waiting for review, but the Review page lists saved records only
+   (`review_queue` in `backend/modules/library/service.py`). List it there, or stop calling it waiting.
+3. The conflict check misses "stored as X, never as Y" against "stored as Y, never as X".
+4. Older records show no author.
+5. Write up the comparison with similar products and the check of open-source tools. So far no new search engine
+   is needed. A small embedding model with a commercial licence is the likeliest gain; trying one needs the
+   founder's yes to the download.
+6. A last security check of everything touched, from outside the account and with each kind of key.
+7. Docs still describe the old state: `mcp.md`, `api.md`, `architecture.md`, `database.md`, `deployment.md`,
+   `BRIEF.md`, `IMPLEMENTATION_STATUS.md`, `README.md`.
+8. Later, at the founder's word: rebuild the map. Its links are weak and some are wrong. The founder's two test
+   cases are in the Gnapak task.
+
+### Deploy steps, for the founder to run once the work is reviewed
+
+1. Back up the database.
+2. Run migration `0003` as a database superuser. It adds the `btree_gin` extension and marks one built-in text
+   search function as safe; without superuser rights it only warns, and search stays slow in large projects.
+3. Deploy the API, MCP server, worker and console together.
+4. Run `python infrastructure/scripts/backfill_records.py --dry-run`, then without `--dry-run`. It fills missing
+   titles and vectors and uses the embedding provider set in the environment, which may be a paid one.
+5. Ask three plain questions on the Ask page and approve one record on the Review page.
