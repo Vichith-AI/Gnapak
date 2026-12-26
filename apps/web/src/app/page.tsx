@@ -32,7 +32,7 @@ export default function OverviewPage() {
     { label: "Decisions", note: "What was chosen, and why", value: counts.decisions ?? 0, href: "/explore", icon: Scale },
     { label: "Entities", note: "Things and how they connect", value: counts.entities ?? 0, href: "/graph", icon: Share2 },
     { label: "Open tasks", note: "Work waiting to be resumed", value: openTasks.length, href: "/tasks", icon: ListTodo },
-    { label: "Agents", note: "Connected over MCP", value: counts.active_mcp_connections ?? 0, href: "/mcp", icon: PlugZap },
+    { label: "Agents", note: "Connected over MCP", value: counts.active_mcp_connections ?? 0, href: "/connect", icon: PlugZap },
     { label: "Queries", note: "Times memory was asked", value: usageQ.data?.retrieval?.total_queries ?? 0, href: "/analytics", icon: Activity },
     { label: "Projects", note: "Separate bodies of memory", value: counts.projects ?? projects.length, href: "/projects", icon: Boxes },
   ];

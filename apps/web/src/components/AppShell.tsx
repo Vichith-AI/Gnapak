@@ -37,7 +37,7 @@ export const NAV_ITEMS = [
   { href: "/playground", label: "Playground", icon: FlaskConical },
   { href: "/projects", label: "Projects", icon: Boxes },
   { href: "/workspaces", label: "Workspaces", icon: UsersRound },
-  { href: "/mcp", label: "Connect agents", icon: PlugZap },
+  { href: "/connect", label: "Connect agents", icon: PlugZap },
   { href: "/analytics", label: "Analytics", icon: Activity },
   { href: "/account", label: "Account", icon: UserRound },
 ];
@@ -139,7 +139,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
 }
 
 // the pages used all day sit in the bar; everything else is one click away in the menu
-const PRIMARY = ["/", "/explore", "/graph", "/tasks", "/mcp"];
+const PRIMARY = ["/", "/explore", "/graph", "/tasks", "/connect"];
 
 export function AppShell({
   title,
