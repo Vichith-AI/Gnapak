@@ -3,7 +3,7 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.exceptions import NotFoundError, ValidationError
@@ -48,11 +48,14 @@ def _summary(event: MemoryEvent) -> dict[str, Any]:
     }
 
 
-async def _flags(session: AsyncSession, events: list[MemoryEvent]) -> dict[UUID, list[dict[str, Any]]]:
+async def _flags(session: AsyncSession, events: list[MemoryEvent | Fact | Decision]) -> dict[UUID, list[dict[str, Any]]]:
     """Why a record needs a look: someone reported it, or another record says something else."""
     if not events:
         return {}
-    texts = {e.id: parse_record(e.content, e.memory_type, e.title).statements for e in events}
+    texts = {
+        e.id: parse_record(e.content, e.memory_type, e.title).statements if isinstance(e, MemoryEvent)
+        else [e.summary if isinstance(e, Decision) else e.statement] for e in events
+    }
     rows = await session.execute(
         select(KnowledgeEvidence, MemoryEvent)
         .join(MemoryEvent, MemoryEvent.id == KnowledgeEvidence.memory_event_id)
@@ -209,8 +212,37 @@ async def _loose(session: AsyncSession, row: Fact | Decision) -> dict[str, Any]:
         "status": people_status(row.status),
         "created_at": row.valid_from.isoformat(),
         "evidence": [{"excerpt": e.excerpt, "stance": e.stance} for e in evidence],
-        "flags": [],
+        "flags": (await _flags(session, [row])).get(row.id, []),
     }
+
+
+def review_rows(project_id: UUID):
+    """One queue entry per saved record or independent extracted statement.
+
+    Derived statements with a parent record follow that record's review, so do
+    not list them twice. Keep pagination and counts in the database.
+    """
+    event = select(
+        MemoryEvent.id, MemoryEvent.memory_type.label("kind"),
+        MemoryEvent.validation_status.label("status"), MemoryEvent.created_at,
+        MemoryEvent.metadata_["agent_name"].astext.label("author"),
+        literal("record").label("source"),
+    ).where(
+        MemoryEvent.project_id == project_id,
+        MemoryEvent.operation != "stale_report",
+        MemoryEvent.validation_status.in_(STATUSES["review"]),
+    )
+    statements = [
+        select(
+            model.id, literal(kind).label("kind"), model.status,
+            model.created_at, literal("File extraction").label("author"), literal(kind).label("source"),
+        ).where(
+            model.project_id == project_id, model.memory_event_id.is_(None),
+            model.valid_to.is_(None), model.status.in_(["proposed", "disputed"]),
+        )
+        for model, kind in ((Fact, "fact"), (Decision, "decision"))
+    ]
+    return union_all(event, *statements).subquery()
 
 
 async def review_queue(
@@ -220,42 +252,54 @@ async def review_queue(
 ) -> dict[str, Any]:
     """Records waiting for a person. Reported ones come first, then the oldest."""
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
-    name = MemoryEvent.metadata_["agent_name"].astext
-    waiting = [
-        MemoryEvent.project_id == project_id,
-        MemoryEvent.operation != "stale_report",
-        MemoryEvent.validation_status.in_(STATUSES["review"]),
-    ]
-    where = list(waiting)
+    queue = review_rows(project_id)
+    where = []
     if kind:
-        where.append(MemoryEvent.memory_type == kind)
+        where.append(queue.c.kind == kind)
     if author:
-        where.append(name == author)
+        where.append(queue.c.author == author)
     if flagged is not None:
         about = select(KnowledgeEvidence.knowledge_id).where(
             KnowledgeEvidence.project_id == project_id, KnowledgeEvidence.stance == "contradicting"
         )
-        needs = or_(MemoryEvent.validation_status == "disputed", MemoryEvent.id.in_(about))
+        needs = or_(queue.c.status == "disputed", queue.c.id.in_(about))
         where.append(needs if flagged else ~needs)
-    page = list(
-        await session.scalars(
-            select(MemoryEvent)
+    page = (await session.execute(
+            select(queue)
             .where(*where)
-            .order_by(case((MemoryEvent.validation_status == "disputed", 0), else_=1), MemoryEvent.created_at, MemoryEvent.id)
+            .order_by(case((queue.c.status == "disputed", 0), else_=1), queue.c.created_at, queue.c.id)
             .limit(limit)
             .offset(offset)
-        )
-    )
-    flags = await _flags(session, page)
+        )).mappings().all()
+    events = {e.id: e for e in await session.scalars(
+        select(MemoryEvent).where(MemoryEvent.id.in_([p["id"] for p in page if p["source"] == "record"]))
+    )}
+    loose = {}
+    loose_rows = []
+    for model, source in ((Fact, "fact"), (Decision, "decision")):
+        for row in await session.scalars(select(model).where(model.id.in_([p["id"] for p in page if p["source"] == source]))):
+            loose_rows.append(row)
+            text = row.summary if isinstance(row, Decision) else row.statement
+            loose[row.id] = {
+                "id": str(row.id), "kind": source, "title": shorten(row.title if isinstance(row, Decision) else text),
+                "preview": shorten(text, 260), "content": text, "status": people_status(row.status),
+                "author": "File extraction", "created_at": row.created_at.isoformat(), "flags": [],
+            }
+    flags = await _flags(session, [*events.values(), *loose_rows])
+    for row_id, item in loose.items():
+        item["flags"] = flags.get(row_id, [])
 
     async def tally(column: Any) -> dict[str, int]:
-        rows = await session.execute(select(column, func.count()).where(*waiting).group_by(column))
+        rows = await session.execute(select(column, func.count()).select_from(queue).group_by(column))
         return {str(k): n for k, n in rows if k}
 
     return {
-        "items": [_summary(e) | {"content": e.content, "flags": flags.get(e.id, [])} for e in page],
-        "total": await session.scalar(select(func.count()).select_from(MemoryEvent).where(*where)) or 0,
-        "waiting": await session.scalar(select(func.count()).select_from(MemoryEvent).where(*waiting)) or 0,
-        "kinds": await tally(MemoryEvent.memory_type),
-        "authors": await tally(name),
+        "items": [
+            _summary(events[p["id"]]) | {"content": events[p["id"]].content, "flags": flags.get(p["id"], [])}
+            if p["source"] == "record" else loose[p["id"]] for p in page
+        ],
+        "total": await session.scalar(select(func.count()).select_from(queue).where(*where)) or 0,
+        "waiting": await session.scalar(select(func.count()).select_from(queue)) or 0,
+        "kinds": await tally(queue.c.kind),
+        "authors": await tally(queue.c.author),
     }

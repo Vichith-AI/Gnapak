@@ -148,6 +148,10 @@ _FILLER = {
 }
 _NEGATIVE = {"not", "never", "no", "cannot", "can't", "don't", "doesn't", "isn't", "aren't", "won't", "without"}
 _WORD = re.compile(r"[a-z0-9]+(?:[.\-_/'][a-z0-9]+)*")
+_CONTRAST = re.compile(
+    r"^(.*\b(?:as|in|on|with|to)\s+)([^,;]+)[,;]\s*(?:but\s+)?(?:never|not)\s+"
+    r"(?:(?:as|in|on|with|to)\s+)?([^.;]+)[.!]?$", re.IGNORECASE,
+)
 
 
 def _tokens(text: str) -> list[str]:
@@ -160,6 +164,16 @@ def contradicts(existing: str, candidate: str) -> bool:
     Two shapes count: the same statement with a different value ("held for 8 minutes",
     "held for 10 minutes"), and the same statement with the opposite meaning.
     """
+    # Compare what each sentence affirms before its explicit exclusion. Otherwise
+    # swapping X and Y leaves the same bag of words and the same negative word.
+    old_contrast, new_contrast = _CONTRAST.match(existing), _CONTRAST.match(candidate)
+    if old_contrast or new_contrast:
+        affirmative_old = old_contrast[1] + old_contrast[2] if old_contrast else existing
+        affirmative_new = new_contrast[1] + new_contrast[2] if new_contrast else candidate
+        for contrast, other in ((old_contrast, affirmative_new), (new_contrast, affirmative_old)):
+            if contrast and _tokens(contrast[1] + contrast[3]) == _tokens(other):
+                return True
+        return contradicts(affirmative_old, affirmative_new)
     old, new = _tokens(existing), _tokens(candidate)
     if old == new or min(len(old), len(new)) < 3:
         return False

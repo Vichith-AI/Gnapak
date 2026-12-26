@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import AgentTask, Decision, Document, MemoryEvent, Project
 from backend.modules.ingestion.chunker import count_tokens
+from backend.modules.library.service import review_rows
 from backend.modules.memory.records import ParsedRecord, parse_record, shorten
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
 from backend.modules.tasks import service as tasks
@@ -42,12 +43,7 @@ async def waiting_for_review(session: AsyncSession, project_id: UUID) -> int:
     return (
         await session.scalar(
             select(func.count())
-            .select_from(MemoryEvent)
-            .where(
-                MemoryEvent.project_id == project_id,
-                MemoryEvent.validation_status.in_(["pending", "disputed"]),
-                MemoryEvent.operation != "stale_report",
-            )
+            .select_from(review_rows(project_id))
         )
         or 0
     )

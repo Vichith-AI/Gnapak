@@ -68,6 +68,7 @@ export default function ReviewPage() {
         <div className="flex flex-wrap gap-2">
           <Select aria-label="Kind" value={kind} onChange={(e) => setUrl({ kind: e.target.value || null })}>
             <option value="">Every kind</option>
+            {q.data?.kinds?.fact > 0 && <option value="fact">File statements ({q.data.kinds.fact})</option>}
             {KINDS.filter((k) => q.data?.kinds?.[k.value]).map((k) => <option key={k.value} value={k.value}>{k.label} ({q.data.kinds[k.value]})</option>)}
           </Select>
           <Select aria-label="Saved by" className="max-w-44" value={author} onChange={(e) => setUrl({ author: e.target.value || null })}>

@@ -102,12 +102,16 @@ def test_only_real_contradictions_are_flagged():
         ("The booking service stores data in PostgreSQL.", "The booking service stores data in MySQL."),
         ("Seats are held for 8 minutes.", "Seats are held for 10 minutes."),
         ("Agents can approve records.", "Agents cannot approve records."),
+        ("Tickets are stored as JSON, never as XML.", "Tickets are stored as XML, never as JSON."),
+        ("Tickets are stored as JSON, never as XML.", "Tickets are stored as XML."),
     ):
         assert contradicts(old, new), (old, new)
     for old, new in (
         ("Phase 1 covers ticket sales.", "Phase 2 covers crew planning."),
         ("The crew app is written in Kotlin.", "The partner app is written in Swift."),
         ("Refunds take 5 days.", "Ferries leave every 20 minutes."),
+        ("Tickets are stored as JSON, never as XML.", "Tickets are stored as JSON."),
+        ("Tickets are stored as JSON, never as XML.", "Receipts are stored as XML, never as JSON."),
     ):
         assert not contradicts(old, new), (old, new)
     assert parse_record("Where is it hosted? It runs in Oslo.", "semantic", None).title
@@ -221,6 +225,42 @@ async def test_a_person_reviews_many_records_at_once(api_client: AsyncClient):
     assert queue["waiting"] == 0
     facts = (await api_client.get(f"/v1/memory?project_id={env.alpha}", headers=env.h)).json()["data"]["facts"]
     assert sorted(f["status"] for f in facts) == ["accepted"] * 4 + ["rejected"]  # derived rows follow
+
+
+@pytest.mark.asyncio
+async def test_file_statements_can_be_found_and_reviewed(api_client: AsyncClient):
+    env = await Env(api_client).setup()
+    await env.upload(env.alpha, "harbour.md", (
+        "# Harbour\nHarbour stores tickets in PostgreSQL.\n"
+        "Decision: Harbour uses a rented server because it is close to the ferries.\n"
+    ).encode())
+    agent = await env.key_headers(["read", "write"])
+    saved = (await env.remember("The night ferry leaves at 22:00.", headers=agent)).json()["data"]
+    queue_url = f"/v1/review?project_id={env.alpha}"
+    queue = (await api_client.get(queue_url, headers=env.h)).json()["data"]
+    extracted = [r for r in queue["items"] if r["id"] != saved["id"]]
+    assert extracted and {r["kind"] for r in extracted} == {"fact", "decision"}
+    assert queue["waiting"] == len(extracted) + 1
+    assert queue["kinds"]["fact"] >= 1 and queue["kinds"]["decision"] >= 1
+    page = (await api_client.get(queue_url + "&limit=1&offset=1", headers=env.h)).json()["data"]
+    assert page["total"] == queue["total"] and len(page["items"]) == 1
+    assert page["items"][0]["id"] == queue["items"][1]["id"]
+    brief = (await api_client.get(f"/v1/projects/{env.alpha}/brief", headers=env.h)).json()["data"]
+    assert brief["counts"]["waiting_for_review"] == queue["waiting"]
+    for row in extracted:
+        full = (await api_client.get(f"/v1/records/{row['id']}", headers=env.h)).json()["data"]
+        assert full["evidence"] and full["content"] == row["content"]
+    ids = [r["id"] for r in extracted]
+    reported = await api_client.post(f"/v1/memory/{ids[0]}/stale", headers=agent, json={"explanation": "The file may be out of date."})
+    assert reported.status_code == 200
+    flagged = (await api_client.get(queue_url + "&flagged=true", headers=env.h)).json()["data"]
+    assert flagged["items"][0]["id"] == ids[0] and flagged["items"][0]["flags"][0]["kind"] == "reported"
+    assert (await api_client.post("/v1/review", headers=agent, json={"ids": ids, "operation": "approve"})).status_code == 403
+    _, _, outsider = await env.register("outside@example.com")
+    assert (await api_client.get(queue_url, headers=outsider)).status_code in (403, 404)
+    result = (await api_client.post("/v1/review", headers=env.h, json={"ids": ids, "operation": "approve"})).json()["data"]
+    assert result["done"] == ids and not result["failed"]
+    assert (await api_client.get(queue_url, headers=env.h)).json()["data"]["waiting"] == 1
 
 
 @pytest.mark.asyncio
