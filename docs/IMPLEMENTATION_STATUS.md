@@ -8,11 +8,14 @@
   project briefs, task scope/refs/workers/handover, and bulk review are implemented.
 - Console rebuilt around Home, Knowledge, Review, Tasks, Ask, Map and Settings. File-derived
   facts/decisions now reach Review; the reader polls ingestion; Sessions exposes saved records.
-- Full suite: 54 passed (baseline 52 plus file-review and authorization regressions), one PyMuPDF warning.
+- Full suite after graph continuation: 64 passed (baseline 52, review/authorization and ten graph regressions), one PyMuPDF warning.
 - Production build: 16 static pages; web and TypeScript SDK type checks passed; npm production audit: zero vulnerabilities.
 - Sample/private retrieval and the 30,000-record scale run repeated with fallback providers;
   exact totals and remaining verification limits are in [REFINEMENT_PLAN.md](REFINEMENT_PLAN.md).
-- Real models are not benchmarked; graph rebuild is deferred. This branch is for review,
+- Graph matching and layout are rebuilt: current source evidence, canonical aliases, lifecycle
+  checks, literal grounding for model links, readable desktop diagram and phone evidence list.
+  Local Vichith copy: 13 source-backed links; marked AWS S3/Vercel Hobby cases verified.
+- Real models are not benchmarked; graph extraction remains conservative. This branch is for review,
   not a deployment. See [BRIEF.md](BRIEF.md) for supported behavior and limits.
 
 ## Original milestones (historical)

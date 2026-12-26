@@ -46,3 +46,25 @@ Task scope, refs, worker and activity are stored explicitly. Progress and handov
 live in `task_entries`; durable findings may link back through `memory_events.task_id`.
 The server tells agents to start with context/tasks and leave progress and a handover.
 This helps continuity but cannot force an arbitrary client to follow those instructions.
+
+## Current graph projection
+
+Graph edges come from explicit current clauses, including named storage/hosting and listed
+dependencies. The same literal-clause guard applies when a model extracts the other knowledge;
+a model-supplied relationship is not evidence for itself. Historical/conditional/example text
+does not establish a current edge. Explicit denials are stored as contradicting evidence.
+Common service aliases (such as S3 / AWS S3) share a canonical entity; ambiguous partial entity
+lookups fail with an instruction to give a full name or id.
+
+`knowledge/graph.py` shares the current-evidence predicate across project maps, entity detail,
+traversal, search links and snapshot dependencies. A live supporting record or current indexed
+file passage is required. Retired/disputed sources and explicit active denials suppress the link;
+an independent valid source can preserve a link after another source is retired.
+The map returns bounded nodes/edges with source excerpts and keeps endpoints together before
+filling the remaining space with mentions. Its diagram focuses on one entity; a readable list
+and source links are available at every width and are the phone default.
+
+`knowledge/rebuild.py` repairs older derived links and common aliases from existing records and
+current file passages. It is an explicit operator action, with a dry run, not a side effect of
+reading the graph. No new schema, model download or external service is required. See the
+deployment guide for approval, backup and rebuild steps.

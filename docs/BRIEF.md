@@ -49,8 +49,8 @@ them. Read [mcp.md](mcp.md) and [api.md](api.md) for the workflow and fields.
 
 ## Evidence and limits
 
-The refinement baseline was newly checked at 52 passing tests; file-review and authorization
-regressions raise this to 54, all passing. The question sets are separate from that suite. At a requested
+The refinement baseline was newly checked at 52 passing tests. The graph continuation adds
+source/lifecycle, alias, repair and model-grounding regressions; current verification is in the plan. The question sets are separate from that suite. At a requested
 1,500 tokens, the rerun on this branch found the correct record first on 90.5% of 42 invented
 questions and 76.8% of 56 private questions. Held-out halves scored 95.2% and 71.4%.
 Both sets correctly reported no clear answer on all six unanswerable questions. There were
@@ -74,7 +74,7 @@ npm --prefix apps/web run build
 ```
 
 Known limits: real embedding/reranking/LLM quality remains unmeasured; conflict checks are
-wording rules; graph matching remains weak and its rebuild is deferred. There is no full
+wording rules; graph matching uses conservative explicit-clause rules and can miss paraphrases. There is no full
 as-of-date reconstruction, email verification, password reset or per-account usage quota.
 Older records may have no recorded author. RLS protects against missing filters, not a
 compromised application role. Tests cover authorization but are not an independent security
@@ -82,5 +82,6 @@ assessment. There is no automated console suite. Docker and the full deployment 
 have not been verified in this session. Nothing has been deployed by this refinement.
 
 Before deployment, back up the database, review migration 0003's superuser/planner changes,
-backfill titles/vectors with the intended provider, deploy all processes together, and run
+backfill titles/vectors with the intended provider, rebuild older graph projections, deploy all
+processes together, and run
 the checks in [deployment.md](deployment.md). The founder controls deployment and live data.

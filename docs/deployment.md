@@ -28,6 +28,26 @@ Use `APP_ENV=production`, unique secrets, TLS, explicit origins and production s
 The application rejects development secrets in production. Configure public URLs for the
 actual deployment; example domains below are placeholders. Never publish `.env` or keys.
 
+### Existing graph data
+
+This release requires source-backed edges. Legacy edges without usable evidence are withheld
+until repaired; fixing the extractor alone does not fill an older project's missing links.
+After backing up and obtaining approval for the target database, preview one project:
+
+```bash
+python infrastructure/scripts/rebuild_graph.py --project-id <project-uuid>
+python infrastructure/scripts/rebuild_graph.py --project-id <project-uuid> --apply
+```
+
+The first command is a dry run. `--apply` runs a transaction under the project's write lock,
+rebuilds source evidence from current records/file passages, retires unsupported generated
+links, redirects duplicate service aliases (including derived fact subjects and link endpoints),
+and invalidates the cached project snapshot. It preserves source text/status/approvals and
+rejected links, and makes no model/API calls. Old alias ids remain readable. Run it again to
+refresh the same projection; no schema migration is needed for the graph changes.
+Confirm the configured development/test/production URL before either command. This session
+ran it only on a local development copy. No live graph was repaired or deployed.
+
 ## One Ubuntu server behind a Cloudflare Tunnel
 
 Follow [lightsail-setup.md](lightsail-setup.md). Service files and the settings template are in

@@ -3,7 +3,7 @@
 What is weak in Gnapak today, the proof, the fix, and the order. Written 2026-12-26 against `175c51f`.
 
 Current review: [draft PR #1](https://github.com/Vichith-AI/Gnapak/pull/1), branch
-`refine/knowledge-and-handover`. Final checks: 54 tests pass, production build and both
+`refine/knowledge-and-handover`. Final graph checks: 64 tests pass, production build and web
 TypeScript checks pass, npm production audit is clean. See the final continuation section
 for current evidence and limits; earlier handoff sections are historical. Nothing deployed.
 
@@ -286,3 +286,58 @@ The application security review and its limits are in [SECURITY_REVIEW.md](SECUR
 Review handover: branch pushed and draft [PR #1](https://github.com/Vichith-AI/Gnapak/pull/1)
 opened for the founder. Main and live data are unchanged. The remaining graph step is explicitly
 for later; no model experiment or deployment should start without separate authorization.
+
+### Step 18 completed — graph matching and layout, 2026-12-26
+
+The founder explicitly authorized this previously deferred step. The two marked cases are
+now verified on the existing local development copy: the Vichith → AWS S3 connection is
+present, and Vichith → Vercel Hobby is absent. Rebuilding 32 local records produces 13
+source-backed links, versus two stored links before this continuation. Source content,
+titles, statuses and dates were compared before/after and stayed unchanged. No private
+record text or exact private evaluation questions were added to the repository.
+
+Matching changes:
+
+- Scope historical and negative wording to clauses. “Out of date where it says…” does not
+  create a link; a historical aside after a semicolon no longer hides a valid storage clause.
+  Parse explicit storage/hosting wording, conjunctions and purpose lists, retaining the
+  named subject rather than linking a previous object or location by mistake.
+- Canonicalize common service aliases, including S3 / AWS S3 and Postgres / PostgreSQL.
+  Exact names/aliases take priority. Ambiguous partial names now return 409 with an action
+  to take instead of silently choosing the shortest name.
+- Require current supporting evidence, and suppress explicitly denied links. Retiring one
+  source keeps a link only if another valid source still supports it. Records, current file
+  passages, entity detail, traversal, search links and snapshot dependencies share the rule.
+  Model-generated relationships also pass through literal source-clause grounding.
+- Keep connected endpoints before filling a bounded graph with mentions. Return source ids,
+  titles and excerpts on each edge, plus a truncation signal. Bound returned source evidence.
+- Add an explicit preview/apply repair script for legacy derived graphs; reads never repair
+  data. Repair preserves source records and rejected links, redirects duplicate aliases in
+  derived references, and invalidates cached snapshots. Deployment instructions explain it.
+
+Layout changes:
+
+- Replace animated floating dots with stable directional entity cards, named connections
+  and an entity picker. Focus on one neighbourhood; large neighbourhoods are bounded in the
+  diagram and remain fully listed underneath, within the API graph limit.
+- Every listed connection shows the source excerpt and opens the record/file in Knowledge.
+  Unlinked names are clearly separated as mentions, not invented dependencies.
+- Default to the evidence list on phones, with Diagram available. Keep horizontal scrolling
+  inside the entity picker/diagram. Desktop and phone filters, selection, source links and
+  keyboard selection were exercised in the running production build.
+
+Verification: **64 passed**, one existing PyMuPDF deprecation warning, in 142.22 seconds.
+Ten graph tests cover current/history/negative clauses, aliases, source lifecycle and
+independent support, legacy repair/dry run/repeatability, missing evidence, ambiguous names,
+file updates/deletion, scope isolation, endpoint limits, and invented model links. The first
+five regressions and the invented-link regression were observed failing before their fixes.
+The production build generated all 16 pages, and web TypeScript checking passed. Browsers
+were checked at 1440×1000 and 375×812 with invented Harbour data; production phone page width
+stayed within the viewport, and no browser warnings/errors were observed. The Vichith-specific
+cases were checked by API/service against the local copy, without displaying its private text.
+
+Step 18 is complete for review in PR #1. No deployment, live graph repair, live approval or
+main-branch push occurred. For existing deployed projects, an approved graph rebuild is needed
+to recover missing legacy links. Extraction remains conservative: it can miss paraphrases,
+lowercase unknown names and implicit relationships. A cited statement is not proof of truth;
+conflicting sources are withheld rather than resolved by guessing. These limits remain visible.

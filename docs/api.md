@@ -51,3 +51,11 @@ Tasks accept `scope`, `refs` (lists of files, branches, commits and HTTP links),
 Task updates accept `kind="handoff"` in addition to progress, decision and blocker, plus
 step updates and resolved blocker ids. REST task reads do not claim work; MCP resume can.
 The generated OpenAPI schema is authoritative for field constraints.
+
+Graph responses from `GET /v1/projects/{id}/entities` include `sources` on each edge (up to
+three current source excerpts, with `id`, `type=record|file`, `title` and source `status`),
+`total_entities` and `truncated`. The default view is bounded to 120 nodes and 240 edges;
+connected endpoints take priority over unrelated recent mentions. Unlinked nodes are mentions,
+not inferred relationships. Entity detail and related-graph endpoints apply the same evidence
+and lifecycle rules. Exact common service aliases resolve first; an ambiguous partial name
+returns HTTP 409 instead of silently picking the shortest name.

@@ -32,7 +32,14 @@ The console keeps its bearer token in localStorage; an XSS bug could expose it. 
 security headers and escaped text help, but do not replace a broader XSS review. There is
 no password-reset/email-verification flow, refresh-token flow or per-account usage quota.
 Agent-supplied names and evidence are assertions, not verified identities. Conflict detection
-and graph extraction are heuristics and must not authorize actions. The graph remains weak.
+and graph extraction are heuristics and must not authorize actions. The graph now requires
+current supporting evidence and withholds explicitly denied links, but the grammar is
+conservative and does not resolve arbitrary paraphrases or prove a source statement true.
+
+The graph continuation adds checks for cross-workspace/project access, retired record and file
+sources, independent support, explicit denials, invented model links and bounded graph views.
+Legacy repair is an operator-only script; it is not exposed as a read or write API shortcut.
+Source links are local ids built into Knowledge URLs; excerpts are rendered as React text.
 
 No external attack against the live service was run, no live records or approvals changed,
 and no infrastructure settings changed. Real model/provider behavior, Docker and production
