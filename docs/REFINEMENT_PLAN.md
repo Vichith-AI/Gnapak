@@ -175,3 +175,31 @@ expired sign-in, upload and read a file.
 4. Run `python infrastructure/scripts/backfill_records.py --dry-run`, then without `--dry-run`. It fills missing
    titles and vectors and uses the embedding provider set in the environment, which may be a paid one.
 5. Ask three plain questions on the Ask page and approve one record on the Review page.
+
+### Handoff — baseline check, 2026-12-26
+
+- Resumed the clean local branch at `cec0057`; read the plan and private handover. No product code was changed.
+- Ran the console production build again: Next.js compiled, type-checked and generated all 16 static pages.
+- The Python test run initially could not download the tokenizer. Reusing the existing Windows tokenizer cache
+  (`TIKTOKEN_CACHE_DIR` pointing to the normal user's `Temp/data-gym-cache`) resolved that error.
+- Confirmed that the configured development and test databases are local and separate, and Redis is local.
+  The second test run stopped at the first database setup with Windows connection error 121. The previous
+  52-pass result is historical, not newly confirmed.
+- Both the API and built console started, but loopback requests could not reach them from the execution environment.
+  PostgreSQL and Redis were likewise unreachable. WSL calls return `Wsl/E_ACCESSDENIED`.
+- No Gnapak MCP connector was available, so the live task could not be resumed, ticked or given a handoff note.
+  Nothing was changed in the live project or database, deployed, or pushed.
+- The sandbox also denied creation of `.git/index.lock`, so this handoff addition is an uncommitted change
+  in `docs/REFINEMENT_PLAN.md`; no other tracked files changed.
+- Resume at step 1: make the existing local WSL PostgreSQL and Redis services and loopback networking accessible,
+  rerun the full suite, and verify the local app. Only then begin the unchecked console flows. All remaining
+  implementation, security, documentation, score and pull-request work above is still pending.
+
+### Access recheck — 2026-12-26
+
+- The founder confirmed both WSL services are running and reachable from ordinary Windows. The agent's shell
+  still timed out connecting to `127.0.0.1:5432` and `127.0.0.1:6379` (three seconds each).
+- `wsl -d Ubuntu -- true` still returned `Wsl/E_ACCESSDENIED`. `git add -- docs/REFINEMENT_PLAN.md` still failed
+  to create `.git/index.lock` with permission denied. No commit was made, and the full test run remains blocked.
+- The Gnapak MCP connector is now available. Resumed the existing task (10/18 steps done) and left a handoff note.
+  No step was marked done and no live knowledge records were modified.
