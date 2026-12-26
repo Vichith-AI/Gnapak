@@ -1,11 +1,16 @@
+import asyncio
 import hashlib
+import json
 import math
 import re
 import threading
 from abc import ABC, abstractmethod
 from functools import lru_cache
+from typing import Any
 
+import boto3
 import httpx
+from botocore.client import Config as BotoConfig
 
 from backend.core.config import get_settings
 
@@ -101,8 +106,6 @@ class SentenceTransformersEmbeddingProvider(EmbeddingProvider):
         return self._model
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        import asyncio
-
         def _encode() -> list[list[float]]:
             model = self._get_model()
             arr = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
@@ -147,6 +150,53 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             return vectors
 
 
+class BedrockEmbeddingProvider(EmbeddingProvider):
+    """Amazon Titan Text Embeddings V2 through Bedrock."""
+
+    _MAX_CHARS = 50_000  # Titan V2 input limit
+    _PARALLEL = 8
+
+    def __init__(
+        self,
+        *,
+        model_name: str,
+        region: str,
+        dimension: int = 1024,
+        aws_access_key_id: str | None = None,
+        aws_secret_access_key: str | None = None,
+        client: Any = None,
+    ) -> None:
+        self.provider_name = "bedrock"
+        self.model_name = model_name
+        self.dimension = dimension
+        self.client = client or boto3.client(
+            "bedrock-runtime",
+            region_name=region,
+            aws_access_key_id=aws_access_key_id or None,
+            aws_secret_access_key=aws_secret_access_key or None,
+            config=BotoConfig(retries={"max_attempts": 8, "mode": "adaptive"}),
+        )
+
+    def _embed_one(self, text: str) -> list[float]:
+        response = self.client.invoke_model(
+            modelId=self.model_name,
+            body=json.dumps(
+                {"inputText": text[: self._MAX_CHARS], "dimensions": self.dimension, "normalize": True}
+            ),
+        )
+        return self._checked(json.loads(response["body"].read())["embedding"])
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        # Titan takes one text per request
+        gate = asyncio.Semaphore(self._PARALLEL)
+
+        async def one(text: str) -> list[float]:
+            async with gate:
+                return await asyncio.to_thread(self._embed_one, text)
+
+        return list(await asyncio.gather(*(one(t) for t in texts)))
+
+
 @lru_cache(maxsize=4)
 def get_embedding_provider(
     provider_override: str | None = None,
@@ -158,6 +208,14 @@ def get_embedding_provider(
 
     if provider == "hash_fallback":
         return HashFallbackEmbeddingProvider(dimension=settings.embedding_dimension)
+    if provider == "bedrock":
+        return BedrockEmbeddingProvider(
+            model_name=model,
+            region=settings.bedrock_region,
+            dimension=settings.embedding_dimension,
+            aws_access_key_id=settings.aws_access_key_id,
+            aws_secret_access_key=settings.aws_secret_access_key,
+        )
     if provider == "openai_compatible":
         if not settings.llm_api_key:
             raise RuntimeError("EMBEDDING_PROVIDER=openai_compatible needs LLM_API_KEY")

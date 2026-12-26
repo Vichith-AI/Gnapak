@@ -6,8 +6,20 @@ After=network.target
 User=gnapak
 WorkingDirectory=/opt/gnapak/apps/web
 Environment=NODE_ENV=production
-ExecStart=/usr/bin/npx next start -H 127.0.0.1 -p 3001
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3001
 Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+UMask=0077
 MemoryMax=400M
 
 [Install]

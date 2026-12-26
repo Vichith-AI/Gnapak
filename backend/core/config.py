@@ -64,9 +64,10 @@ class Settings(BaseSettings):
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None
 
-    embedding_provider: Literal["sentence_transformers", "openai_compatible", "hash_fallback"] = (
-        "sentence_transformers"
-    )
+    embedding_provider: Literal[
+        "sentence_transformers", "openai_compatible", "bedrock", "hash_fallback"
+    ] = "sentence_transformers"
+    bedrock_region: str = "ap-south-1"
     embedding_model_name: str = "BAAI/bge-m3"
     embedding_dimension: int = 1024
     embedding_device: str = "auto"
