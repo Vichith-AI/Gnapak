@@ -4,6 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from backend.database.models import (
     Decision,
@@ -19,6 +20,7 @@ from backend.database.models import (
 )
 from backend.modules.memory.records import parse_record
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
+from backend.modules.knowledge.graph import supported_relationship
 
 
 async def lock_project(session: AsyncSession, project_id: UUID) -> None:
@@ -136,15 +138,16 @@ async def build_project_snapshot(
         )
     ).all()
 
+    source, target = aliased(Entity), aliased(Entity)
     rels = (
         await session.execute(
-            select(Relationship, Entity.canonical_name)
-            .join(Entity, Entity.id == Relationship.source_entity_id)
-            .where(Relationship.project_id == project_id, Relationship.valid_to.is_(None))
+            select(Relationship, source.canonical_name, target.canonical_name)
+            .join(source, source.id == Relationship.source_entity_id)
+            .join(target, target.id == Relationship.target_entity_id)
+            .where(Relationship.project_id == project_id, supported_relationship())
             .limit(25)
         )
     ).all()
-    entity_names = {e.id: e.canonical_name for e in entities}
 
     events = (
         await session.scalars(
@@ -225,9 +228,9 @@ async def build_project_snapshot(
             {
                 "source": src_name,
                 "relation": rel.relation_type,
-                "target": entity_names.get(rel.target_entity_id, str(rel.target_entity_id)),
+                "target": target_name,
             }
-            for rel, src_name in rels
+            for rel, src_name, target_name in rels
         ],
         source_refs=[
             {"document_id": str(d.id), "filename": d.filename, "title": d.title, "status": d.status}

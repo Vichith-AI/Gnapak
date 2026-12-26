@@ -371,6 +371,8 @@ async def tasks(session: AsyncSession, project_id: UUID, terms: list[Term], limi
 
 async def links(session: AsyncSession, project_id: UUID, words: list[str], limit: int = 10) -> list[dict[str, Any]]:
     """Direct links of the things named in the question."""
+    from backend.modules.knowledge.graph import supported_relationship
+
     if not words:
         return []
     seeds = (
@@ -400,6 +402,7 @@ async def links(session: AsyncSession, project_id: UUID, words: list[str], limit
             Relationship.project_id == project_id,
             Relationship.valid_to.is_(None),
             Relationship.status.in_(LIVE),
+            supported_relationship(),
             or_(Relationship.source_entity_id.in_(seeds), Relationship.target_entity_id.in_(seeds)),
         )
         .order_by(Relationship.confidence.desc(), text("1"))

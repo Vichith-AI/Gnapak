@@ -38,7 +38,8 @@ from backend.modules.security.service import (
 )
 from backend.modules.snapshots.service import invalidate_snapshot, lock_project
 from backend.providers.embeddings.service import get_embedding_provider
-from backend.providers.extraction.service import ExtractionBundle, get_extraction_provider
+from backend.providers.extraction.relationships import canonical_name
+from backend.providers.extraction.service import ExtractionBundle, get_extraction_provider, ground_relationships
 
 logger = get_logger(__name__)
 
@@ -314,21 +315,22 @@ async def _add_knowledge(
     status = "accepted" if reviewed else "proposed"
     where = {"workspace_id": event.workspace_id, "project_id": event.project_id}
 
-    def evidence(kind: str, row_id: UUID, excerpt: str) -> KnowledgeEvidence:
+    def evidence(kind: str, row_id: UUID, excerpt: str, stance: str = "supporting") -> KnowledgeEvidence:
         return KnowledgeEvidence(
             **where, knowledge_type=kind, knowledge_id=row_id, memory_event_id=event.id,
-            evidence_type="agent_observation", stance="supporting", excerpt=excerpt[:300], confidence=0.8,
+            evidence_type="agent_observation", stance=stance, excerpt=excerpt[:1000], confidence=0.8,
         )
 
     entities: dict[str, Entity] = {}
     for ent in bundle.entities:
-        norm = ent.name.strip().lower()
+        name = canonical_name(ent.name)
+        norm = name.casefold()
         row = await session.scalar(
             select(Entity).where(Entity.project_id == event.project_id, Entity.normalized_name == norm)
         )
         if row is None:
             row = Entity(
-                **where, entity_type=ent.entity_type, canonical_name=ent.name.strip(), normalized_name=norm,
+                **where, entity_type=ent.entity_type, canonical_name=name, normalized_name=norm,
                 aliases=ent.aliases, summary=ent.summary, status=status,
             )
             session.add(row)
@@ -365,7 +367,7 @@ async def _add_knowledge(
         else:
             found = []
         for statement, topic, fact_type, confidence, subject in found:
-            entity = entities.get((subject or "").lower())
+            entity = entities.get(canonical_name(subject or "").casefold())
             fact = Fact(
                 **where, subject_entity_id=entity.id if entity else None, topic=topic[:255], statement=statement,
                 fact_type=fact_type, status=status, confidence=confidence,
@@ -376,24 +378,26 @@ async def _add_knowledge(
             facts.append(str(fact.id))
             session.add(evidence("fact", fact.id, statement))
 
-    for rel in bundle.relationships:
-        src, tgt = entities.get(rel.source_entity.lower()), entities.get(rel.target_entity.lower())
+    for rel, stance in [*[(r, "supporting") for r in bundle.relationships], *[(r, "contradicting") for r in bundle.denied_relationships]]:
+        src, tgt = entities.get(canonical_name(rel.source_entity).casefold()), entities.get(canonical_name(rel.target_entity).casefold())
         if not (src and tgt):
             continue
         same = await session.scalar(
-            select(Relationship.id).where(
+            select(Relationship).where(
                 Relationship.source_entity_id == src.id, Relationship.target_entity_id == tgt.id,
                 Relationship.relation_type == rel.relation_type, Relationship.valid_to.is_(None),
+                Relationship.status.not_in(["rejected", "retracted", "superseded"]),
             )
         )
         if same is None:
-            session.add(
-                Relationship(
+            same = Relationship(
                     **where, source_entity_id=src.id, target_entity_id=tgt.id, relation_type=rel.relation_type,
                     description=rel.description, confidence=rel.confidence, status=status,
                     metadata_={"memory_event_id": str(event.id)},
                 )
-            )
+            session.add(same)
+            await session.flush()
+        session.add(evidence("relationship", same.id, rel.description or event.content, stance))
     await session.flush()
     return facts, decisions
 
@@ -427,7 +431,7 @@ async def _save_event(
     session.add(event)
     await session.flush()
     extractor = get_extraction_provider()
-    bundle = await extractor.extract_knowledge(content, context_hint=memory_type)
+    bundle = ground_relationships(await extractor.extract_knowledge(content, context_hint=memory_type), content)
     facts, decisions = await _add_knowledge(
         session, event=event, parsed=parsed, bundle=bundle, reviewed=reviewed, metadata=metadata,
         split_facts=extractor.provider_name != "heuristic" and bool(bundle.facts),
