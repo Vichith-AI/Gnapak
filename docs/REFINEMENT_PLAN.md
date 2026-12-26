@@ -2,6 +2,11 @@
 
 What is weak in Gnapak today, the proof, the fix, and the order. Written 2026-12-26 against `175c51f`.
 
+Current review: [draft PR #1](https://github.com/Vichith-AI/Gnapak/pull/1), branch
+`refine/knowledge-and-handover`. Final checks: 54 tests pass, production build and both
+TypeScript checks pass, npm production audit is clean. See the final continuation section
+for current evidence and limits; earlier handoff sections are historical. Nothing deployed.
+
 This repository is public, so nothing here quotes a real record. Two question sets are used:
 
 - **Private set**: 56 plain questions about a real project with 32 records, plus 6 questions it cannot answer. Only totals are written down.
@@ -277,3 +282,7 @@ console production build passed (16 static pages); web and TypeScript SDK type c
 The production console also changed from Reading to Ready with version 3's updated text after
 ingestion, without navigation, reload or development hot reload. Account was checked at 1440 pixels.
 The application security review and its limits are in [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
+
+Review handover: branch pushed and draft [PR #1](https://github.com/Vichith-AI/Gnapak/pull/1)
+opened for the founder. Main and live data are unchanged. The remaining graph step is explicitly
+for later; no model experiment or deployment should start without separate authorization.
