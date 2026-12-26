@@ -48,8 +48,8 @@ export function useAppContext(): AuthCtx {
 
 function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, wsId: string | null) => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("dev@vichith.ai");
-  const [password, setPassword] = useState("VichithDev!2026");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("Developer");
   const [workspaceName, setWorkspaceName] = useState("Vichith Core");
   const [error, setError] = useState<string | null>(null);

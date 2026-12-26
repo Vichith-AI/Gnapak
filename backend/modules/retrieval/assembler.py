@@ -29,7 +29,7 @@ def assemble_context(
         seen_citations: set[str] = set()
 
         # Priority sort: verified/accepted before proposed, higher rerank score first
-        status_weight = {"verified": 3, "accepted": 2, "approved": 2, "consolidated": 2, "proposed": 1, "pending": 1}
+        status_weight = {"verified": 3, "accepted": 2, "approved": 2, "consolidated": 2, "disputed": 1, "proposed": 1, "pending": 1}
         ordered = sorted(
             ranked_items,
             key=lambda pair: (status_weight.get(pair[0].status, 0), pair[1]),

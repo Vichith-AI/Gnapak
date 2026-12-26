@@ -7,7 +7,7 @@ from sqlalchemy import select
 from apps.api.deps import get_current_principal, get_request_id, resolve_workspace_id
 from apps.api.schemas import ApiEnvelope, ResponseMeta
 from backend.core.config import get_settings
-from backend.core.exceptions import NotFoundError
+from backend.core.exceptions import AuthorizationError, NotFoundError
 from backend.database.models import McpConnection, RetrievalLog
 from backend.database.session import tenant_session
 from backend.modules.analytics.service import get_workspace_analytics
@@ -28,7 +28,14 @@ async def list_mcp_connections(
         conns = (
             await session.scalars(
                 select(McpConnection)
-                .where(McpConnection.workspace_id == workspace_id)
+                .where(
+                    McpConnection.workspace_id == workspace_id,
+                    *(
+                        [McpConnection.project_id == principal.project_id]
+                        if principal.project_id
+                        else []
+                    ),
+                )
                 .order_by(McpConnection.created_at.desc())
             )
         ).all()
@@ -62,7 +69,9 @@ async def revoke_mcp_connection(
     principal: AuthPrincipal = Depends(get_current_principal),
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[dict[str, str]]:
-    await authorize_workspace(principal, workspace_id, min_role="admin", required_scope="admin")
+    await authorize_workspace(
+        principal, workspace_id, min_role="admin", required_scope="admin", workspace_wide=True
+    )
     async with tenant_session(workspace_id) as session:
         conn = await session.scalar(
             select(McpConnection).where(
@@ -88,6 +97,10 @@ async def get_usage_analytics(
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[dict[str, Any]]:
     await authorize_workspace(principal, workspace_id, min_role="viewer", required_scope="read")
+    if principal.project_id is not None:
+        if project_id not in (None, principal.project_id):
+            raise AuthorizationError("API key is scoped to a different project")
+        project_id = principal.project_id
     async with tenant_session(workspace_id) as session:
         analytics = await get_workspace_analytics(
             session,
@@ -97,7 +110,10 @@ async def get_usage_analytics(
         recent_logs = (
             await session.scalars(
                 select(RetrievalLog)
-                .where(RetrievalLog.workspace_id == workspace_id)
+                .where(
+                    RetrievalLog.workspace_id == workspace_id,
+                    *([RetrievalLog.project_id == project_id] if project_id else []),
+                )
                 .order_by(RetrievalLog.created_at.desc())
                 .limit(15)
             )

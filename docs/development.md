@@ -14,7 +14,7 @@
    ```powershell
    .\.venv\Scripts\python.exe -m uvicorn apps.api.main:app --host 0.0.0.0 --port 8000 --reload
    .\.venv\Scripts\python.exe -m uvicorn apps.mcp.server:app --host 0.0.0.0 --port 8001 --reload
-   .\.venv\Scripts\python.exe -m apps.workers.run --queues ingestion extraction consolidation
+   .\.venv\Scripts\python.exe -m apps.workers.run --queues ingestion
    cd apps\web; npm run dev
    ```
 5. Run the full test & evaluation suite:

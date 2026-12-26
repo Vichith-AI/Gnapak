@@ -1,6 +1,8 @@
 """Seed script creating a ready-to-use Vichith workspace, project, documents, and snapshot."""
 
 import asyncio
+import os
+import secrets
 from uuid import UUID
 
 from backend.core.logging import configure_logging
@@ -14,10 +16,11 @@ from tests.evaluation.vichith_corpus import VICHITH_DOCS
 
 async def seed() -> None:
     configure_logging()
+    password = os.environ.get("SEED_PASSWORD") or secrets.token_urlsafe(14)
     try:
         user, ws, token = await register_user(
             email="dev@vichith.ai",
-            password="VichithDev!2026",
+            password=password,
             full_name="Vichith Developer",
             organization_name="Vichith Labs",
             workspace_name="Vichith Core",
@@ -70,7 +73,7 @@ async def seed() -> None:
         snap = await build_project_snapshot(session, workspace_id=ws.id, project_id=proj.id)
 
     print("=== Gnapak Vichith Seed Complete ===")
-    print(f"Login Email: dev@vichith.ai / Password: VichithDev!2026")
+    print(f"Login Email: dev@vichith.ai / Password: {password}")
     print(f"Workspace ID: {ws.id}")
     print(f"Project ID: {proj.id}")
     print(f"Snapshot Version: v{snap.version_number}")

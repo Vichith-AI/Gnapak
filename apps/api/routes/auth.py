@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 
 from apps.api.deps import get_current_principal, get_request_id
 from apps.api.schemas import (
@@ -10,9 +10,11 @@ from apps.api.schemas import (
     UserOut,
     WorkspaceOut,
 )
+from backend.core.config import get_settings
 from backend.modules.security.service import (
     AuthPrincipal,
     authenticate_user,
+    check_rate_limit,
     register_user,
 )
 from backend.modules.workspaces.service import list_user_workspaces
@@ -20,11 +22,21 @@ from backend.modules.workspaces.service import list_user_workspaces
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
 
+async def _throttle(request: Request, email: str) -> None:
+    """Limit credential guessing per source address and per (address, account)."""
+    settings = get_settings()
+    ip = request.client.host if request.client else "unknown"
+    await check_rate_limit(f"auth:ip:{ip}", settings.auth_ip_rate_limit_rpm)
+    await check_rate_limit(f"auth:acct:{ip}:{email.lower()}", settings.auth_account_rate_limit_rpm)
+
+
 @router.post("/register", response_model=ApiEnvelope[AuthResponse], status_code=status.HTTP_201_CREATED)
 async def register(
     payload: RegisterRequest,
+    request: Request,
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[AuthResponse]:
+    await _throttle(request, payload.email)
     user, ws, token = await register_user(
         email=payload.email,
         password=payload.password,
@@ -54,8 +66,10 @@ async def register(
 @router.post("/login", response_model=ApiEnvelope[AuthResponse])
 async def login(
     payload: LoginRequest,
+    request: Request,
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[AuthResponse]:
+    await _throttle(request, payload.email)
     user, token = await authenticate_user(email=payload.email, password=payload.password)
     principal = AuthPrincipal(
         kind="user",

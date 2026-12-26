@@ -1,3 +1,4 @@
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -12,45 +13,51 @@ from sqlalchemy.ext.asyncio import (
 
 from backend.core.config import get_settings
 
-_engine: AsyncEngine | None = None
-_session_factory: async_sessionmaker[AsyncSession] | None = None
+# Per thread: worker threads each run their own event loop and cannot share asyncpg pools
+_local = threading.local()
 
 
 def get_engine() -> AsyncEngine:
-    global _engine
-    if _engine is None:
+    engine: AsyncEngine | None = getattr(_local, "engine", None)
+    if engine is None:
         settings = get_settings()
         url = (
             settings.test_database_url
             if settings.app_env == "test"
             else settings.database_url
         )
-        _engine = create_async_engine(
+        engine = _local.engine = create_async_engine(
             url,
             pool_pre_ping=True,
             pool_size=20,
             max_overflow=10,
         )
-    return _engine
+    return engine
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
-    global _session_factory
-    if _session_factory is None:
-        _session_factory = async_sessionmaker(
+    factory = getattr(_local, "factory", None)
+    if factory is None:
+        factory = _local.factory = async_sessionmaker(
             bind=get_engine(),
             class_=AsyncSession,
             expire_on_commit=False,
             autoflush=False,
         )
-    return _session_factory
+    return factory
 
 
 def reset_engine() -> None:
     """Reset cached engine/session factory (useful in tests or env switches)."""
-    global _engine, _session_factory
-    _engine = None
-    _session_factory = None
+    _local.engine = None
+    _local.factory = None
+
+
+async def dispose_engine() -> None:
+    """Close this thread's pooled connections, then forget the engine."""
+    if engine := getattr(_local, "engine", None):
+        await engine.dispose()
+    reset_engine()
 
 
 async def set_rls_workspace(session: AsyncSession, workspace_id: UUID) -> None:

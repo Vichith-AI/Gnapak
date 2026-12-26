@@ -6,7 +6,7 @@ import pytest
 from httpx import AsyncClient
 
 from apps.workers.tasks import _run_document_ingestion
-from backend.database.models import Fact
+from backend.database.models import Chunk, Fact, MemoryEvent
 from backend.database.session import tenant_session
 from backend.modules.memory.service import record_memory, report_stale_context, update_or_supersede_memory
 from backend.modules.security.service import AuthPrincipal
@@ -336,11 +336,7 @@ async def test_100_question_vichith_evaluation_benchmark(api_client: AsyncClient
         data = resp.json()["data"]
 
         if item["cat"] == "unanswerable":
-            # Verify no hallucinated exact bogus claims; citations remain grounded in real docs if any
-            for cit in data["citations"]:
-                citation_checks += 1
-                if cit.get("chunk_id") or cit.get("memory_event_id"):
-                    citation_valid += 1
+            # Retrieval has no abstention step, so these are excluded from the hit rate
             continue
 
         answerable_total += 1
@@ -355,32 +351,35 @@ async def test_100_question_vichith_evaluation_benchmark(api_client: AsyncClient
             ]
         ).lower()
 
-        doc_hit = True
-        if item["expected_doc"]:
-            doc_hit = any(
-                c.get("filename") == item["expected_doc"] for c in data["citations"]
-            )
-        kw_hit = True
-        if item["expected_kw"]:
-            kw_hit = item["expected_kw"].lower() in combined_text
-
-        if doc_hit or kw_hit:
+        # Both must hold: the expected file is among the top 10 citations AND the answer
+        # text contains the expected fact. Questions without an expected file rely on the fact.
+        doc_hit = item["expected_doc"] is None or any(
+            c.get("filename") == item["expected_doc"] for c in data["citations"][:10]
+        )
+        if doc_hit and item["expected_kw"].lower() in combined_text:
             recall_hits += 1
 
+        # A citation is valid only if its excerpt really exists in the record it names
         for cit in data["citations"]:
             citation_checks += 1
-            if cit.get("chunk_id") or cit.get("memory_event_id"):
+            async with tenant_session(ws_id) as session:
+                if cit.get("chunk_id"):
+                    row = await session.get(Chunk, UUID(cit["chunk_id"]))
+                    source_text = row.content if row else None
+                else:
+                    row = await session.get(MemoryEvent, UUID(cit["memory_event_id"]))
+                    source_text = row.content if row else None
+            if source_text is not None and cit.get("excerpt", "") in source_text:
                 citation_valid += 1
-
-    recall_at_10 = recall_hits / max(answerable_total, 1)
+    hit_rate = recall_hits / max(answerable_total, 1)
     citation_correctness = citation_valid / max(citation_checks, 1)
     p95_ms = float(np.percentile(latencies_ms, 95))
 
     print(
-        f"\n[EVAL-100] Recall@10={recall_at_10:.2%} ({recall_hits}/{answerable_total}) | "
+        f"\n[EVAL-100] HitRate(file+fact)={hit_rate:.2%} ({recall_hits}/{answerable_total}) | "
         f"CitationCorrectness={citation_correctness:.2%} | p95={p95_ms:.1f}ms"
     )
 
-    assert recall_at_10 >= 0.90, f"Recall@10 below 90%: {recall_at_10:.2%}"
+    assert hit_rate >= 0.85, f"hit rate below 85%: {hit_rate:.2%}"
     assert citation_correctness >= 0.98, f"Citation correctness below 98%: {citation_correctness:.2%}"
     assert p95_ms <= 1500.0, f"p95 latency exceeded 1500ms: {p95_ms:.1f}ms"

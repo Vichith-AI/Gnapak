@@ -73,7 +73,7 @@ def build_query_plan(
     seen: set[str] = set()
     for item in [*phrases, *words]:
         key = item.lower()
-        if key not in seen:
+        if key not in seen and key not in _STOPWORDS:
             seen.add(key)
             topics.append(item)
         if len(topics) >= 10:

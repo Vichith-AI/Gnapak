@@ -16,10 +16,11 @@ Gnapak provides shared, queryable, continuously evolving knowledge and memory ac
    ```bash
    uvicorn apps.api.main:app --host 0.0.0.0 --port 8000 --reload
    uvicorn apps.mcp.server:app --host 0.0.0.0 --port 8001 --reload
-   python -m apps.workers.run --queues ingestion extraction consolidation
+   python -m apps.workers.run --queues ingestion
    ```
 
 ## Documentation
+- [How it works, what it needs, and whether it helps](docs/BRIEF.md)
 - [Architecture](docs/architecture.md)
 - [Database Schema](docs/database.md)
 - [Implementation Status](docs/IMPLEMENTATION_STATUS.md)

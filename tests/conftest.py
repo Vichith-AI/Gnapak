@@ -4,6 +4,8 @@ os.environ["APP_ENV"] = "test"
 os.environ["EMBEDDING_PROVIDER"] = "hash_fallback"
 os.environ["RERANKER_PROVIDER"] = "lexical_fallback"
 os.environ["LLM_PROVIDER"] = "heuristic"
+os.environ["AUTH_IP_RATE_LIMIT_RPM"] = "100000"
+os.environ["AUTH_ACCOUNT_RATE_LIMIT_RPM"] = "100000"
 
 import pytest
 import pytest_asyncio

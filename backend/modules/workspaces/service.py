@@ -2,10 +2,15 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from backend.core.exceptions import ConflictError, NotFoundError, ValidationError
+from backend.core.exceptions import (
+    AuthorizationError,
+    ConflictError,
+    NotFoundError,
+    ValidationError,
+)
 from backend.core.slug import slugify
 from backend.database.models import Membership, Organization, User, Workspace
 from backend.database.session import system_session
@@ -107,7 +112,9 @@ async def update_workspace(
     name: str | None = None,
     settings: dict[str, Any] | None = None,
 ) -> Workspace:
-    await authorize_workspace(principal, workspace_id, min_role="admin", required_scope="admin")
+    await authorize_workspace(
+        principal, workspace_id, min_role="admin", required_scope="admin", workspace_wide=True
+    )
     async with system_session(bypass_rls=True) as session:
         ws = await session.scalar(
             select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None))
@@ -127,7 +134,9 @@ async def list_workspace_members(
     principal: AuthPrincipal,
     workspace_id: UUID,
 ) -> list[tuple[Membership, User]]:
-    await authorize_workspace(principal, workspace_id, min_role="viewer", required_scope="read")
+    await authorize_workspace(
+        principal, workspace_id, min_role="viewer", required_scope="read", workspace_wide=True
+    )
     async with system_session(bypass_rls=True) as session:
         rows = await session.execute(
             select(Membership, User)
@@ -147,7 +156,11 @@ async def add_workspace_member(
 ) -> tuple[Membership, User]:
     if role not in {"owner", "admin", "member", "viewer"}:
         raise ValidationError("Role must be one of owner, admin, member, viewer")
-    await authorize_workspace(principal, workspace_id, min_role="admin", required_scope="admin")
+    actor_role = await authorize_workspace(
+        principal, workspace_id, min_role="admin", required_scope="admin", workspace_wide=True
+    )
+    if role == "owner" and actor_role != "owner":
+        raise AuthorizationError("Only an owner can grant the owner role")
 
     async with system_session(bypass_rls=True) as session:
         user = await session.scalar(select(User).where(User.email == email.strip().lower()))
@@ -180,8 +193,12 @@ async def update_workspace_member_role(
 ) -> Membership:
     if role not in {"owner", "admin", "member", "viewer"}:
         raise ValidationError("Role must be one of owner, admin, member, viewer")
-    await authorize_workspace(principal, workspace_id, min_role="admin", required_scope="admin")
+    actor_role = await authorize_workspace(
+        principal, workspace_id, min_role="admin", required_scope="admin", workspace_wide=True
+    )
     async with system_session(bypass_rls=True) as session:
+        # Serialise role changes so two concurrent demotions cannot remove every owner
+        await session.scalar(select(Workspace).where(Workspace.id == workspace_id).with_for_update())
         membership = await session.scalar(
             select(Membership).where(
                 Membership.workspace_id == workspace_id,
@@ -190,6 +207,16 @@ async def update_workspace_member_role(
         )
         if membership is None:
             raise NotFoundError("Membership not found")
+        if "owner" in (role, membership.role) and actor_role != "owner":
+            raise AuthorizationError("Only an owner can grant or change the owner role")
+        if membership.role == "owner" and role != "owner":
+            owners = await session.scalar(
+                select(func.count())
+                .select_from(Membership)
+                .where(Membership.workspace_id == workspace_id, Membership.role == "owner")
+            )
+            if owners <= 1:
+                raise ConflictError("A workspace must keep at least one owner")
         membership.role = role
         await session.flush()
         return membership

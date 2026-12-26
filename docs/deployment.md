@@ -6,8 +6,8 @@ Services:
 - `redis` (`redis:7-alpine`)
 - `api` (FastAPI on `:8000`)
 - `mcp-server` (Streamable HTTP MCP on `:8001`)
-- `ingestion-worker`, `extraction-worker`, `consolidation-worker` (Dramatiq)
-- `scheduler`
+- `migrate` (one-shot `alembic upgrade head`, runs before the services below)
+- `ingestion-worker` (Dramatiq)
 - `web` (Next.js dashboard on `:3000`)
 
 ## Cloud Production Notes (AWS + Cloudflare)

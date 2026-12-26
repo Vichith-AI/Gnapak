@@ -14,6 +14,7 @@ from backend.core.exceptions import (
     ConflictError,
     NotFoundError,
     RateLimitError,
+    ValidationError,
 )
 from backend.core.security import (
     create_access_token,
@@ -36,6 +37,7 @@ from backend.database.models import (
 from backend.database.session import system_session
 
 ROLE_ORDER = {"viewer": 1, "member": 2, "admin": 3, "owner": 4}
+API_KEY_SCOPES = {"read", "write", "mcp", "admin"}
 
 _redis_client: aioredis.Redis | None = None
 
@@ -76,6 +78,11 @@ class AuthPrincipal:
         if self.api_key_id:
             return str(self.api_key_id)
         return "anonymous"
+
+    @property
+    def can_review(self) -> bool:
+        """Whether this caller may approve, verify or retire trusted knowledge."""
+        return self.kind == "user" or "admin" in self.scopes or "*" in self.scopes
 
     def has_scope(self, required_scope: str) -> bool:
         if self.kind == "user":
@@ -263,14 +270,29 @@ async def authorize_workspace(
     *,
     min_role: str = "viewer",
     required_scope: str | None = None,
+    workspace_wide: bool = False,
 ) -> str:
-    """Authorize principal access to a workspace and return effective role."""
+    """Authorize principal access to a workspace and return effective role.
+
+    ``workspace_wide`` marks operations that reach beyond a single project (keys,
+    members, settings), which project-bound API keys must never perform.
+    """
     if principal.kind == "api_key":
         if principal.workspace_id != workspace_id:
             raise AuthorizationError("API key is not authorized for this workspace")
         if required_scope and not principal.has_scope(required_scope):
             raise AuthorizationError(f"API key lacks required scope '{required_scope}'")
-        return "member" if not principal.has_scope("admin") else "admin"
+        if workspace_wide and principal.project_id is not None:
+            raise AuthorizationError("Project-scoped API keys cannot manage the workspace")
+        if principal.has_scope("admin"):
+            role = "admin"
+        elif principal.has_scope("write"):
+            role = "member"
+        else:
+            role = "viewer"
+        if ROLE_ORDER[role] < ROLE_ORDER.get(min_role, 1):
+            raise AuthorizationError(f"API key lacks the '{min_role}' permission level")
+        return role
 
     async with system_session(bypass_rls=True) as session:
         ws = await session.scalar(
@@ -333,8 +355,10 @@ async def create_workspace_api_key(
     if project_id is not None:
         await authorize_project_in_session(session, principal, workspace_id, project_id)
 
-    plaintext, key_prefix, key_hash = generate_api_key()
     effective_scopes = scopes or ["read", "write", "mcp"]
+    if unknown := sorted(set(effective_scopes) - API_KEY_SCOPES):
+        raise ValidationError(f"Unknown API key scopes: {', '.join(unknown)}")
+    plaintext, key_prefix, key_hash = generate_api_key()
     key = ApiKey(
         workspace_id=workspace_id,
         project_id=project_id,

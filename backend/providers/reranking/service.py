@@ -1,4 +1,5 @@
 import re
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
@@ -8,6 +9,10 @@ import httpx
 from backend.core.config import get_settings
 
 _WORD_RE = re.compile(r"[a-z0-9_]+")
+_STOPWORDS = frozenset(
+    "a an and are be before being by do does for from how in is it of on or the this to "
+    "what when where which who why with".split()
+)
 
 
 @dataclass(slots=True)
@@ -47,7 +52,7 @@ class LexicalFallbackRerankerProvider(RerankerProvider):
         self, query: str, candidates: list[RerankCandidate], top_k: int = 20
     ) -> list[RerankResult]:
         q_lower = query.lower().strip()
-        q_tokens = set(_WORD_RE.findall(q_lower))
+        q_tokens = set(_WORD_RE.findall(q_lower)) - _STOPWORDS
         results: list[RerankResult] = []
         for cand in candidates:
             t_lower = cand.text.lower()
@@ -69,12 +74,14 @@ class CrossEncoderRerankerProvider(RerankerProvider):
         self.provider_name = "cross_encoder"
         self.model_name = model_name
         self._model = None
+        self._load_lock = threading.Lock()
 
     def _get_model(self):
-        if self._model is None:
-            from sentence_transformers import CrossEncoder
+        with self._load_lock:
+            if self._model is None:
+                from sentence_transformers import CrossEncoder
 
-            self._model = CrossEncoder(self.model_name)
+                self._model = CrossEncoder(self.model_name)
         return self._model
 
     async def rerank(
@@ -138,7 +145,9 @@ class JinaRerankerProvider(RerankerProvider):
 def get_reranker_provider(provider_override: str | None = None) -> RerankerProvider:
     settings = get_settings()
     provider = provider_override or settings.reranker_provider
-    if provider == "jina" and settings.jina_api_key:
+    if provider == "jina":
+        if not settings.jina_api_key:
+            raise RuntimeError("RERANKER_PROVIDER=jina needs JINA_API_KEY")
         return JinaRerankerProvider(api_key=settings.jina_api_key)
     if provider == "cross_encoder":
         return CrossEncoderRerankerProvider(model_name=settings.reranker_model_name)

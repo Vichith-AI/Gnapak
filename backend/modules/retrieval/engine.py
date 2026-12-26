@@ -1,13 +1,13 @@
-import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.core.exceptions import ValidationError
 from backend.core.telemetry import traced_span
 from backend.database.models import RetrievalLog, UsageRecord
-from backend.database.session import tenant_session
 from backend.modules.retrieval.assembler import assemble_context
 from backend.modules.retrieval.channels import (
     RetrievedCandidate,
@@ -57,6 +57,25 @@ def reciprocal_rank_fusion(
     return fused
 
 
+ALL_CHANNELS = {"dense", "sparse", "temporal", "graph", "episodic", "snapshot"}
+
+
+def _validate_filters(filters: dict[str, Any] | None) -> dict[str, Any]:
+    filters = dict(filters or {})
+    for key in ("document_ids", "chunk_levels", "channels"):
+        value = filters.get(key)
+        if value is not None and not isinstance(value, list):
+            raise ValidationError(f"filters.{key} must be a list")
+    try:
+        if filters.get("document_ids"):
+            filters["document_ids"] = [UUID(str(d)) for d in filters["document_ids"]]
+    except ValueError as exc:
+        raise ValidationError("filters.document_ids must contain valid UUIDs") from exc
+    if unknown := set(map(str, filters.get("channels") or [])) - ALL_CHANNELS:
+        raise ValidationError(f"Unknown retrieval channels: {', '.join(sorted(unknown))}")
+    return filters
+
+
 async def hybrid_search(
     session: AsyncSession,
     *,
@@ -77,6 +96,7 @@ async def hybrid_search(
     t_start = time.perf_counter()
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
 
+    filters = _validate_filters(filters)
     stage_latencies_ms: dict[str, float] = {}
 
     with traced_span("retrieval.request", {"project_id": project_id, "channel": channel}):
@@ -96,108 +116,30 @@ async def hybrid_search(
             query_vec = await get_embedding_provider().embed_query(query)
             stage_latencies_ms["query_embedding"] = round((time.perf_counter() - t_emb) * 1000, 2)
 
-        # 3. Parallel channel execution (separate short-lived RLS-scoped sessions)
-        async def _run_dense() -> list[RetrievedCandidate]:
-            if query_vec is None:
-                return []
+        # 3. Channel execution on the caller's session. One request holds exactly one
+        # pooled connection; opening more while holding it deadlocks the pool under load.
+        scope: dict[str, Any] = {"workspace_id": workspace_id, "project_id": project_id}
+        channels: list[tuple[str, Callable[[], Awaitable[list[RetrievedCandidate]]]]] = [
+            ("dense", lambda: retrieve_dense_chunks(
+                session, **scope, query_vector=query_vec, limit=20, filters=filters)),
+            ("sparse", lambda: retrieve_sparse_chunks(
+                session, **scope, query=query, topics=plan.topics, limit=20, filters=filters)),
+            ("temporal", lambda: retrieve_temporal_knowledge(
+                session, **scope, topics=plan.topics, temporal_mode=plan.temporal_mode, limit=15)),
+            ("graph", lambda: retrieve_graph_context(
+                session, **scope, topics=plan.topics, depth=2, limit=15)),
+            ("episodic", lambda: retrieve_episodic_memories(
+                session, **scope, topics=plan.topics, limit=10)),
+            ("snapshot", lambda: retrieve_project_snapshot(session, **scope)),
+        ]
+        channel_results: list[list[RetrievedCandidate]] = []
+        for name, run in channels:
+            if name not in plan.retrieval_channels or (name == "dense" and query_vec is None):
+                channel_results.append([])
+                continue
             t_c = time.perf_counter()
-            async with tenant_session(workspace_id) as s:
-                res = await retrieve_dense_chunks(
-                    s,
-                    workspace_id=workspace_id,
-                    project_id=project_id,
-                    query_vector=query_vec,
-                    limit=20,
-                    filters=filters,
-                )
-            stage_latencies_ms["dense"] = round((time.perf_counter() - t_c) * 1000, 2)
-            return res
-
-        async def _run_sparse() -> list[RetrievedCandidate]:
-            if "sparse" not in plan.retrieval_channels:
-                return []
-            t_c = time.perf_counter()
-            async with tenant_session(workspace_id) as s:
-                res = await retrieve_sparse_chunks(
-                    s,
-                    workspace_id=workspace_id,
-                    project_id=project_id,
-                    query=query,
-                    topics=plan.topics,
-                    limit=20,
-                    filters=filters,
-                )
-            stage_latencies_ms["sparse"] = round((time.perf_counter() - t_c) * 1000, 2)
-            return res
-
-        async def _run_temporal() -> list[RetrievedCandidate]:
-            if "temporal" not in plan.retrieval_channels:
-                return []
-            t_c = time.perf_counter()
-            async with tenant_session(workspace_id) as s:
-                res = await retrieve_temporal_knowledge(
-                    s,
-                    workspace_id=workspace_id,
-                    project_id=project_id,
-                    topics=plan.topics,
-                    temporal_mode=plan.temporal_mode,
-                    limit=15,
-                )
-            stage_latencies_ms["temporal"] = round((time.perf_counter() - t_c) * 1000, 2)
-            return res
-
-        async def _run_graph() -> list[RetrievedCandidate]:
-            if "graph" not in plan.retrieval_channels:
-                return []
-            t_c = time.perf_counter()
-            async with tenant_session(workspace_id) as s:
-                res = await retrieve_graph_context(
-                    s,
-                    workspace_id=workspace_id,
-                    project_id=project_id,
-                    topics=plan.topics,
-                    depth=2,
-                    limit=15,
-                )
-            stage_latencies_ms["graph"] = round((time.perf_counter() - t_c) * 1000, 2)
-            return res
-
-        async def _run_episodic() -> list[RetrievedCandidate]:
-            if "episodic" not in plan.retrieval_channels:
-                return []
-            t_c = time.perf_counter()
-            async with tenant_session(workspace_id) as s:
-                res = await retrieve_episodic_memories(
-                    s,
-                    workspace_id=workspace_id,
-                    project_id=project_id,
-                    topics=plan.topics,
-                    limit=10,
-                )
-            stage_latencies_ms["episodic"] = round((time.perf_counter() - t_c) * 1000, 2)
-            return res
-
-        async def _run_snapshot() -> list[RetrievedCandidate]:
-            if "snapshot" not in plan.retrieval_channels:
-                return []
-            t_c = time.perf_counter()
-            async with tenant_session(workspace_id) as s:
-                res = await retrieve_project_snapshot(
-                    s,
-                    workspace_id=workspace_id,
-                    project_id=project_id,
-                )
-            stage_latencies_ms["snapshot"] = round((time.perf_counter() - t_c) * 1000, 2)
-            return res
-
-        channel_results = await asyncio.gather(
-            _run_dense(),
-            _run_sparse(),
-            _run_temporal(),
-            _run_graph(),
-            _run_episodic(),
-            _run_snapshot(),
-        )
+            channel_results.append(await run())
+            stage_latencies_ms[name] = round((time.perf_counter() - t_c) * 1000, 2)
 
         candidate_counts = {
             name: len(res)
@@ -222,7 +164,11 @@ async def hybrid_search(
                 top_for_rerank = fused[:30]
                 cand_map = {c.candidate_id: c for c, _ in top_for_rerank}
                 rerank_inputs = [
-                    RerankCandidate(id=c.candidate_id, text=c.text, initial_score=rrf_score)
+                    RerankCandidate(
+                        id=c.candidate_id,
+                        text=f"{c.metadata.get('filename', '')}\n{c.text}".lstrip(),
+                        initial_score=rrf_score,
+                    )
                     for c, rrf_score in top_for_rerank
                 ]
                 reranker = get_reranker_provider()

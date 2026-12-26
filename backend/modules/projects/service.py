@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.exceptions import ConflictError, NotFoundError
+from backend.core.exceptions import AuthorizationError, ConflictError, NotFoundError
 from backend.core.slug import slugify
 from backend.database.models import Project
 from backend.modules.security.service import (
@@ -13,6 +13,7 @@ from backend.modules.security.service import (
     authorize_project_in_session,
     record_audit_log,
 )
+from backend.modules.snapshots.service import invalidate_snapshot
 
 
 async def list_projects(
@@ -41,6 +42,8 @@ async def create_project(
     description: str = "",
     settings: dict[str, Any] | None = None,
 ) -> Project:
+    if principal.kind == "api_key" and principal.project_id is not None:
+        raise AuthorizationError("Project-scoped API keys cannot create projects")
     base_slug = slugify(name)
     existing = await session.scalar(
         select(Project).where(
@@ -104,6 +107,7 @@ async def update_project(
         project.settings = settings
     project.updated_at = datetime.now(UTC)
     await session.flush()
+    await invalidate_snapshot(session, project_id)
     return project
 
 

@@ -12,14 +12,16 @@ from backend.database.models import (
     Decision,
     Document,
     DocumentVersion,
+    EmbeddingModel,
     Entity,
     Episode,
     Fact,
     KnowledgeEvidence,
     MemoryEvent,
-    MemorySnapshot,
     Relationship,
 )
+from backend.modules.snapshots.service import get_or_build_snapshot
+from backend.providers.embeddings.service import get_embedding_provider
 
 
 @dataclass(slots=True)
@@ -37,6 +39,16 @@ class RetrievedCandidate:
     source_ref: dict[str, Any] | None = None
 
 
+def _search_terms(raw: list[str]) -> list[str]:
+    terms: list[str] = []
+    for item in raw:
+        for token in re.findall(r"[\w.\-]+", item):
+            token = token.strip(".-_")
+            if len(token) >= 2 and token.lower() not in terms:
+                terms.append(token.lower())
+    return terms
+
+
 async def retrieve_dense_chunks(
     session: AsyncSession,
     *,
@@ -48,6 +60,13 @@ async def retrieve_dense_chunks(
 ) -> list[RetrievedCandidate]:
     with traced_span("retrieval.dense", {"project_id": project_id, "limit": limit}):
         distance_expr = Chunk.embedding.cosine_distance(query_vector)
+        provider = get_embedding_provider()
+        model_id = await session.scalar(
+            select(EmbeddingModel.id).where(
+                EmbeddingModel.provider == provider.provider_name,
+                EmbeddingModel.model_name == provider.model_name,
+            )
+        )
         stmt = (
             select(
                 Chunk,
@@ -62,6 +81,7 @@ async def retrieve_dense_chunks(
                 Chunk.workspace_id == workspace_id,
                 Chunk.project_id == project_id,
                 Chunk.embedding.is_not(None),
+                Chunk.embedding_model_id == model_id,
                 Document.deleted_at.is_(None),
                 Document.current_version_id == Chunk.document_version_id,
                 Chunk.chunk_level.in_(["child", "code_symbol", "table", "summary"]),
@@ -128,16 +148,12 @@ async def retrieve_sparse_chunks(
     filters: dict[str, Any] | None = None,
 ) -> list[RetrievedCandidate]:
     with traced_span("retrieval.sparse", {"project_id": project_id, "limit": limit}):
-        # Build permissive OR tsquery from non-stopword tokens so multi-word queries get high recall
-        terms = [re.sub(r"[^a-zA-Z0-9_]", "", t) for t in topics]
-        terms = [t for t in terms if len(t) >= 2]
-        if not terms:
-            terms = [w for w in re.findall(r"[a-zA-Z0-9_]{2,}", query)]
+        # OR the significant terms. websearch_to_tsquery parses hyphenated and dotted
+        # names (bge-m3, next.js) the same way the indexed text was parsed.
+        terms = _search_terms(topics) or _search_terms(re.findall(r"[\w.\-]{2,}", query))
         if not terms:
             return []
-
-        or_query_str = " | ".join(terms[:12])
-        tsq = func.to_tsquery("english", or_query_str)
+        tsq = func.websearch_to_tsquery("english", " or ".join(terms[:12]))
         rank_expr = func.ts_rank_cd(Chunk.search_tsv, tsq)
 
         stmt = (
@@ -220,9 +236,9 @@ async def retrieve_temporal_knowledge(
     with traced_span("retrieval.temporal", {"project_id": project_id, "temporal_mode": temporal_mode}):
         results: list[RetrievedCandidate] = []
         allowed_statuses = (
-            ["verified", "accepted", "proposed", "superseded"]
+            ["verified", "accepted", "proposed", "disputed", "superseded"]
             if temporal_mode in {"current_with_history", "historical"}
-            else ["verified", "accepted", "proposed"]
+            else ["verified", "accepted", "proposed", "disputed"]
         )
 
         # Facts
@@ -546,18 +562,9 @@ async def retrieve_project_snapshot(
     project_id: UUID,
 ) -> list[RetrievedCandidate]:
     with traced_span("retrieval.snapshot", {"project_id": project_id}):
-        snap = await session.scalar(
-            select(MemorySnapshot)
-            .where(
-                MemorySnapshot.workspace_id == workspace_id,
-                MemorySnapshot.project_id == project_id,
-                MemorySnapshot.is_current.is_(True),
-            )
-            .order_by(MemorySnapshot.version_number.desc())
-            .limit(1)
+        snap = await get_or_build_snapshot(
+            session, workspace_id=workspace_id, project_id=project_id
         )
-        if snap is None:
-            return []
         text_summary = (
             f"[PROJECT SNAPSHOT v{snap.version_number}] "
             f"Overview: {snap.overview}\n"

@@ -58,7 +58,11 @@ async def get_entity_context(
     facts = (
         await session.scalars(
             select(Fact)
-            .where(Fact.project_id == project_id, Fact.subject_entity_id == entity.id)
+            .where(
+                Fact.project_id == project_id,
+                Fact.subject_entity_id == entity.id,
+                Fact.status.not_in(["retracted", "rejected"]),
+            )
             .order_by(Fact.transaction_at.desc())
             .limit(30)
         )
@@ -133,7 +137,9 @@ async def get_project_decisions(
         stmt = stmt.where(or_(Decision.topic.ilike(f"%{topic}%"), Decision.title.ilike(f"%{topic}%")))
     if status:
         stmt = stmt.where(Decision.status == status)
-    elif not include_history:
+    else:
+        stmt = stmt.where(Decision.status != "retracted")
+    if not status and not include_history:
         stmt = stmt.where(Decision.valid_to.is_(None), Decision.status != "superseded")
     stmt = stmt.order_by(Decision.transaction_at.desc())
     decisions = (await session.scalars(stmt)).all()

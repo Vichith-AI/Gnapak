@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 
@@ -14,11 +14,14 @@ from backend.core.exceptions import NotFoundError, ValidationError
 from backend.database.models import Chunk, Document, DocumentVersion, IngestionJob
 from backend.database.session import tenant_session
 from backend.modules.ingestion.service import (
+    MAX_UPLOAD_BYTES,
     create_document_from_bytes,
     create_presigned_document_upload,
     queue_reprocess_document,
+    retire_document_knowledge,
 )
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session, authorize_workspace
+from backend.modules.snapshots.service import invalidate_snapshot
 from backend.providers.storage.service import get_storage_provider
 
 router = APIRouter(prefix="/v1/documents", tags=["documents"])
@@ -194,14 +197,56 @@ async def local_presigned_put(
     if settings.storage_backend != "local":
         raise ValidationError("Local upload endpoint is only enabled for local storage backend")
     await authorize_workspace(principal, workspace_id, min_role="member", required_scope="write")
-    if not storage_key.startswith(f"workspaces/{workspace_id}/"):
-        raise ValidationError("Storage key does not belong to authorized workspace")
+    async with tenant_session(workspace_id) as session:
+        version = await session.scalar(
+            select(DocumentVersion).where(
+                DocumentVersion.workspace_id == workspace_id,
+                DocumentVersion.storage_key == storage_key,
+            )
+        )
+        if version is None:
+            raise NotFoundError("Upload target not found")
+        await authorize_project_in_session(
+            session, principal, workspace_id, version.project_id, required_scope="write"
+        )
+        if version.parse_status != "awaiting_upload":
+            raise ValidationError("This upload slot has already been used")
     body = await request.body()
+    if len(body) > MAX_UPLOAD_BYTES:
+        raise ValidationError(f"File size exceeds limit of {MAX_UPLOAD_BYTES} bytes")
     storage = get_storage_provider()
     storage.put_bytes(storage_key, body)
     return ApiEnvelope(
         data={"storage_key": storage_key, "size_bytes": len(body)},
         meta=ResponseMeta(request_id=request_id),
+    )
+
+
+@router.get("/local-download/{storage_key:path}")
+async def local_download(
+    storage_key: str,
+    workspace_id: UUID = Depends(resolve_workspace_id),
+    principal: AuthPrincipal = Depends(get_current_principal),
+) -> Response:
+    await authorize_workspace(principal, workspace_id, min_role="viewer", required_scope="read")
+    async with tenant_session(workspace_id) as session:
+        row = (
+            await session.execute(
+                select(DocumentVersion, Document)
+                .join(Document, Document.id == DocumentVersion.document_id)
+                .where(
+                    DocumentVersion.workspace_id == workspace_id,
+                    DocumentVersion.storage_key == storage_key,
+                    Document.deleted_at.is_(None),
+                )
+            )
+        ).first()
+        if row is None:
+            raise NotFoundError("Stored object not found")
+        await authorize_project_in_session(session, principal, workspace_id, row[1].project_id)
+    return Response(
+        content=get_storage_provider().get_bytes(storage_key),
+        media_type="application/octet-stream",
     )
 
 
@@ -367,7 +412,8 @@ async def delete_document(
         await session.execute(delete(Chunk).where(Chunk.document_id == doc.id))
         doc.deleted_at = datetime.now(UTC)
         doc.status = "deleted"
-        await session.flush()
+        await retire_document_knowledge(session, doc.id, status="retracted")
+        await invalidate_snapshot(session, doc.project_id)
     return ApiEnvelope(
         data={"id": str(document_id), "status": "deleted"},
         meta=ResponseMeta(request_id=request_id),

@@ -16,22 +16,8 @@
 - [x] **Milestone 3 — Hybrid Retrieval**: Deterministic query planner, parallel `asyncio.gather` channels (`dense`, `sparse`, `temporal`, `graph`, `episodic`, `snapshot`), Reciprocal Rank Fusion (RRF), pluggable rerankers (`CrossEncoder` `BAAI/bge-reranker-v2-m3`, `Jina`, `lexical_fallback`), context assembler (`compact`, `standard`, `detailed`, `evidence_only`), OpenTelemetry spans, `RetrievalLog` & `UsageRecord`.
 - [x] **Milestone 4 — MCP Server**: Official `mcp` 2.x `MCPServer` Streamable HTTP server (`/mcp`) with `GnapakTokenVerifier`, `TransportSecuritySettings` (Origin & Host validation), all 10 tools, 6 resources, and 4 prompts; read-only credential enforcement.
 - [x] **Milestone 5 — Persistent Memory**: Redis working memory, episodic sessions & ordered messages, idempotent memory write pipeline with conflict detection, auditable lifecycle transitions (`verify`, `approve`, `reject`, `supersede`, `retract`), and stale-context reporting.
-- [x] **Milestone 6 — Knowledge Intelligence**: Entity resolution & deduplication, recursive SQL CTE knowledge graph traversal, bitemporal facts/decisions (`valid_from`, `valid_to`, `transaction_at`, `superseded_by_id`), consolidation worker actor, immutable versioned `memory_snapshots`.
+- [x] **Milestone 6 — Knowledge Intelligence**: Entity resolution & deduplication, recursive SQL CTE knowledge graph traversal, bitemporal facts/decisions (`valid_from`, `valid_to`, `transaction_at`, `superseded_by_id`), on-demand consolidation (`POST /v1/memory/consolidate`), immutable versioned `memory_snapshots`.
 - [x] **Milestone 7 — Product Completion**: Next.js 15 + React 19 + Tailwind + React Query developer console (all 9 views built with zero errors), Python & TypeScript SDKs + `ChithraContextSession`, Vichith seed script & 8-document corpus, 100-question evaluation benchmark, RLS & security tests, and architecture/API/MCP/deployment docs.
 
-## Latest Verification Results
-- **Full Pytest Suite** (`pytest -v -s`): **11 passed in 34.28s**
-  - `tests/unit/test_parsers_and_chunker.py`: 2 passed
-  - `tests/integration/test_milestone1_foundation.py`: 2 passed
-  - `tests/integration/test_milestone2_ingestion.py`: 2 passed
-  - `tests/retrieval/test_milestone3_hybrid_search.py`: 1 passed
-  - `tests/integration/test_milestone4_5_6_mcp_memory_graph.py`: 1 passed (real Streamable HTTP MCP over uvicorn)
-  - `tests/integration/test_sdk_and_chithra.py`: 1 passed
-  - `tests/security/test_rls_isolation.py`: 1 passed (direct non-superuser `gnapak_app` RLS check + REST isolation)
-  - `tests/evaluation/test_eval_100.py`: 1 passed — **Recall@10 = 100.00% (92/92)**, **CitationCorrectness = 100.00%**, **p95 latency = 124.5ms** (using `hash_fallback` embedder and `lexical_fallback` reranker in test mode).
-- **TypeScript SDK (`sdk/typescript`)**: `npm run build` (`tsc`) passed with 0 errors.
-- **Next.js Web Console (`apps/web`)**: `npm run build` passed with 0 errors across all 9 routes.
-
-## Known Notes / Operational Caveats
-- Default `.env` sets `EMBEDDING_PROVIDER=sentence_transformers` (`BAAI/bge-m3`) and `RERANKER_PROVIDER=cross_encoder` (`BAAI/bge-reranker-v2-m3`); first run with those providers downloads HuggingFace weights (~2–4 GB). Set `EMBEDDING_PROVIDER=hash_fallback` and `RERANKER_PROVIDER=lexical_fallback` for instant offline/low-memory runs.
-- `tests/` run with `APP_ENV=test` against `gnapak_test` using deterministic `hash_fallback` embeddings and `lexical_fallback` reranking; benchmarking `BAAI/bge-m3` vs `BAAI/bge-reranker-v2-m3` on GPU is supported directly by setting those env vars.
+## Verification
+See [BRIEF.md](BRIEF.md) for what has and has not been verified.

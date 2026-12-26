@@ -158,7 +158,7 @@ class HeuristicExtractionProvider(ExtractionProvider):
 
         # 4. Extract concise factual sentences (limit to highest-signal sentences)
         sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if len(s.strip()) > 30]
-        for sent in sentences[:8]:
+        for sent in sentences[:60]:
             if sent.startswith("#"):
                 continue
             lower = sent.lower()
@@ -216,7 +216,8 @@ class OpenAICompatibleExtractionProvider(ExtractionProvider):
         system_prompt = (
             "Extract strictly source-grounded entities, facts, decisions, and relationships "
             "from the text. Never invent facts not stated in the text. Return valid JSON matching "
-            "keys: entities, facts, decisions, relationships."
+            "keys: entities, facts, decisions, relationships, following this JSON schema:\n"
+            + json.dumps(ExtractionBundle.model_json_schema())
         )
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
@@ -262,7 +263,9 @@ class OpenAICompatibleExtractionProvider(ExtractionProvider):
 def get_extraction_provider(provider_override: str | None = None) -> ExtractionProvider:
     settings = get_settings()
     provider = provider_override or settings.llm_provider
-    if provider == "openai_compatible" and settings.llm_api_key and settings.llm_model_name:
+    if provider == "openai_compatible":
+        if not (settings.llm_api_key and settings.llm_model_name):
+            raise RuntimeError("LLM_PROVIDER=openai_compatible needs LLM_API_KEY and LLM_MODEL_NAME")
         return OpenAICompatibleExtractionProvider(
             model_name=settings.llm_model_name,
             api_key=settings.llm_api_key,

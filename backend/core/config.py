@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     jwt_refresh_token_expire_days: int = 14
     api_key_hmac_secret: str = "dev-api-key-hmac-secret-gnapak-context-engine-2026"
 
+    auth_ip_rate_limit_rpm: int = 60
+    auth_account_rate_limit_rpm: int = 10
+
     database_url: str = "postgresql+asyncpg://gnapak_app:gnapak_dev_app@127.0.0.1:5432/gnapak"
     database_admin_url: str = (
         "postgresql+asyncpg://gnapak_admin:gnapak_dev_admin@127.0.0.1:5432/gnapak"
@@ -69,7 +72,7 @@ class Settings(BaseSettings):
     reranker_model_name: str = "BAAI/bge-reranker-v2-m3"
     jina_api_key: str | None = None
 
-    llm_provider: Literal["openai_compatible", "anthropic", "gemini", "heuristic"] = "heuristic"
+    llm_provider: Literal["openai_compatible", "heuristic"] = "heuristic"
     llm_model_name: str = ""
     llm_api_key: str | None = None
     llm_base_url: str | None = None
@@ -80,6 +83,24 @@ class Settings(BaseSettings):
 
     otel_service_name: str = "gnapak-context-engine"
     otel_exporter_otlp_endpoint: str | None = None
+
+    max_extraction_chunks: int = 500
+
+    @model_validator(mode="after")
+    def _refuse_development_secrets_in_deployments(self) -> "Settings":
+        if self.app_env not in ("staging", "production"):
+            return self
+        problems = []
+        for name in ("jwt_secret_key", "api_key_hmac_secret"):
+            value = getattr(self, name)
+            if value == type(self).model_fields[name].default or len(value) < 32:
+                problems.append(f"{name.upper()} must be a unique secret of 32+ characters")
+        for name in ("database_url", "database_admin_url"):
+            if "gnapak_dev_" in getattr(self, name):
+                problems.append(f"{name.upper()} still uses a development password")
+        if problems:
+            raise ValueError("Unsafe configuration: " + "; ".join(problems))
+        return self
 
 
 @lru_cache(maxsize=1)

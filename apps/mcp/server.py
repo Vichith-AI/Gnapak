@@ -14,7 +14,12 @@ from pydantic import AnyHttpUrl
 from sqlalchemy import select
 
 from backend.core.config import get_settings
-from backend.core.exceptions import AuthenticationError, AuthorizationError, NotFoundError
+from backend.core.exceptions import (
+    AuthenticationError,
+    AuthorizationError,
+    GnapakError,
+    NotFoundError,
+)
 from backend.core.logging import configure_logging
 from backend.core.telemetry import init_telemetry
 from backend.database.models import Document, DocumentVersion, McpConnection, Project
@@ -35,6 +40,7 @@ from backend.modules.security.service import (
     AuthPrincipal,
     authorize_project_in_session,
     authorize_workspace,
+    check_rate_limit,
     resolve_bearer_credential,
 )
 from backend.modules.snapshots.service import get_current_snapshot
@@ -47,7 +53,10 @@ class GnapakTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
             principal = await resolve_bearer_credential(token)
-        except Exception:
+            await check_rate_limit(f"mcp:{principal.actor_id}", principal.rate_limit_rpm)
+            if not await _admit_mcp_key(principal):
+                return None
+        except GnapakError:
             return None
 
         scopes = list(principal.scopes)
@@ -104,39 +113,34 @@ async def _resolve_workspace_for_project(principal: AuthPrincipal, project_id: U
     return ws_id
 
 
-async def _touch_mcp_connection(
-    workspace_id: UUID,
-    project_id: UUID | None,
-    principal: AuthPrincipal,
-    client_name: str = "mcp-remote-client",
-) -> None:
-    if principal.kind != "api_key" or not principal.api_key_id:
-        return
-    async with tenant_session(workspace_id) as session:
-        existing = await session.scalar(
-            select(McpConnection).where(
-                McpConnection.workspace_id == workspace_id,
-                McpConnection.api_key_id == principal.api_key_id,
-                McpConnection.status == "active",
+async def _admit_mcp_key(principal: AuthPrincipal) -> bool:
+    """Record the connection for an API key; refuse keys whose connection was revoked."""
+    if principal.kind != "api_key" or not principal.api_key_id or not principal.workspace_id:
+        return True
+    async with tenant_session(principal.workspace_id) as session:
+        rows = (
+            await session.scalars(
+                select(McpConnection).where(McpConnection.api_key_id == principal.api_key_id)
             )
-        )
+        ).all()
+        if any(row.status == "revoked" for row in rows):
+            return False
         now = datetime.now(UTC)
-        if existing is not None:
-            existing.last_seen_at = now
-            if project_id and existing.project_id is None:
-                existing.project_id = project_id
+        if rows:
+            rows[0].last_seen_at = now
         else:
             session.add(
                 McpConnection(
-                    workspace_id=workspace_id,
-                    project_id=project_id,
+                    workspace_id=principal.workspace_id,
+                    project_id=principal.project_id,
                     api_key_id=principal.api_key_id,
-                    client_name=client_name,
+                    client_name="mcp-remote-client",
                     transport="streamable-http",
                     status="active",
                     last_seen_at=now,
                 )
             )
+    return True
 
 
 def create_mcp_server() -> MCPServer:
@@ -180,7 +184,6 @@ def create_mcp_server() -> MCPServer:
         principal = _principal_from_context()
         pid = UUID(project_id)
         ws_id = await _resolve_workspace_for_project(principal, pid)
-        await _touch_mcp_connection(ws_id, pid, principal)
         req_id = f"mcp_{uuid.uuid4().hex[:12]}"
         async with tenant_session(ws_id) as session:
             return await hybrid_search(
@@ -213,7 +216,6 @@ def create_mcp_server() -> MCPServer:
         principal = _principal_from_context()
         pid = UUID(project_id)
         ws_id = await _resolve_workspace_for_project(principal, pid)
-        await _touch_mcp_connection(ws_id, pid, principal)
         async with tenant_session(ws_id) as session:
             snap = await get_current_snapshot(
                 session, workspace_id=ws_id, project_id=pid, principal=principal, refresh=False

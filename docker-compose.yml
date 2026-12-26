@@ -1,3 +1,24 @@
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: infrastructure/docker/Dockerfile.backend
+  env_file:
+    - .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://gnapak_app:gnapak_dev_app@postgres:5432/gnapak
+    DATABASE_ADMIN_URL: postgresql+asyncpg://gnapak_admin:gnapak_dev_admin@postgres:5432/gnapak
+    REDIS_URL: redis://redis:6379/0
+    HF_HOME: /app/models
+  volumes:
+    - storage_data:/app/storage
+    - model_cache:/app/models
+
+x-after-migrate: &after-migrate
+  redis:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -7,7 +28,7 @@ services:
       POSTGRES_PASSWORD: gnapak_dev_admin
       POSTGRES_DB: gnapak
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infrastructure/docker/postgres-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
@@ -21,7 +42,7 @@ services:
     image: redis:7-alpine
     container_name: gnapak-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -30,27 +51,19 @@ services:
       timeout: 5s
       retries: 10
 
-  api:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/Dockerfile.backend
-    container_name: gnapak-api
-    command: uvicorn apps.api.main:app --host 0.0.0.0 --port 8000
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://gnapak_app:gnapak_dev_app@postgres:5432/gnapak
-      DATABASE_ADMIN_URL: postgresql+asyncpg://gnapak_admin:gnapak_dev_admin@postgres:5432/gnapak
-      REDIS_URL: redis://redis:6379/0
-    ports:
-      - "8000:8000"
-    volumes:
-      - storage_data:/app/storage
+  migrate:
+    <<: *backend
+    command: alembic upgrade head
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
+
+  api:
+    <<: *backend
+    command: uvicorn apps.api.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    depends_on: *after-migrate
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
       interval: 10s
@@ -58,94 +71,16 @@ services:
       retries: 5
 
   mcp-server:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/Dockerfile.backend
-    container_name: gnapak-mcp
+    <<: *backend
     command: uvicorn apps.mcp.server:app --host 0.0.0.0 --port 8001
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://gnapak_app:gnapak_dev_app@postgres:5432/gnapak
-      DATABASE_ADMIN_URL: postgresql+asyncpg://gnapak_admin:gnapak_dev_admin@postgres:5432/gnapak
-      REDIS_URL: redis://redis:6379/0
     ports:
       - "8001:8001"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    depends_on: *after-migrate
 
   ingestion-worker:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/Dockerfile.backend
-    container_name: gnapak-ingestion-worker
+    <<: *backend
     command: python -m apps.workers.run --queues ingestion
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://gnapak_app:gnapak_dev_app@postgres:5432/gnapak
-      REDIS_URL: redis://redis:6379/0
-    volumes:
-      - storage_data:/app/storage
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  extraction-worker:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/Dockerfile.backend
-    container_name: gnapak-extraction-worker
-    command: python -m apps.workers.run --queues extraction
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://gnapak_app:gnapak_dev_app@postgres:5432/gnapak
-      REDIS_URL: redis://redis:6379/0
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  consolidation-worker:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/Dockerfile.backend
-    container_name: gnapak-consolidation-worker
-    command: python -m apps.workers.run --queues consolidation
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://gnapak_app:gnapak_dev_app@postgres:5432/gnapak
-      REDIS_URL: redis://redis:6379/0
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  scheduler:
-    build:
-      context: .
-      dockerfile: infrastructure/docker/Dockerfile.backend
-    container_name: gnapak-scheduler
-    command: python -m apps.workers.scheduler
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://gnapak_app:gnapak_dev_app@postgres:5432/gnapak
-      REDIS_URL: redis://redis:6379/0
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    depends_on: *after-migrate
 
   web:
     build:
@@ -164,3 +99,4 @@ volumes:
   pgdata:
   redisdata:
   storage_data:
+  model_cache:

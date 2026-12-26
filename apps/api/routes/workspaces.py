@@ -179,7 +179,9 @@ async def get_api_keys(
     principal: AuthPrincipal = Depends(get_current_principal),
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[list[ApiKeyOut]]:
-    await authorize_workspace(principal, workspace_id, min_role="admin", required_scope="admin")
+    await authorize_workspace(
+        principal, workspace_id, min_role="admin", required_scope="admin", workspace_wide=True
+    )
     async with tenant_session(workspace_id) as session:
         keys = await list_workspace_api_keys(session, workspace_id)
         items = [ApiKeyOut.model_validate(k) for k in keys]
@@ -193,7 +195,9 @@ async def post_api_key(
     principal: AuthPrincipal = Depends(get_current_principal),
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[ApiKeyCreatedOut]:
-    await authorize_workspace(principal, workspace_id, min_role="admin", required_scope="admin")
+    await authorize_workspace(
+        principal, workspace_id, min_role="admin", required_scope="admin", workspace_wide=True
+    )
     async with tenant_session(workspace_id) as session:
         key, secret = await create_workspace_api_key(
             session,
@@ -229,7 +233,9 @@ async def delete_api_key(
     principal: AuthPrincipal = Depends(get_current_principal),
     request_id: str = Depends(get_request_id),
 ) -> ApiEnvelope[ApiKeyOut]:
-    await authorize_workspace(principal, workspace_id, min_role="admin", required_scope="admin")
+    await authorize_workspace(
+        principal, workspace_id, min_role="admin", required_scope="admin", workspace_wide=True
+    )
     async with tenant_session(workspace_id) as session:
         key = await revoke_workspace_api_key(
             session,

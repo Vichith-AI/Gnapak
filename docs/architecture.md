@@ -18,7 +18,7 @@ Gnapak is a cloud-first, multi-tenant **persistent context infrastructure** for 
 ## 3. Repository Layout
 - `apps/api`: FastAPI REST API (`/v1/...`, OpenAPI, health, metrics).
 - `apps/mcp`: Official Python MCP SDK Streamable HTTP remote server (`/mcp`).
-- `apps/workers`: Dramatiq workers (`ingestion`, `extraction`, `consolidation`) and periodic `scheduler`.
+- `apps/workers`: Dramatiq workers for the `ingestion` queue.
 - `apps/web`: Next.js + React + TypeScript + Tailwind + shadcn-style developer dashboard.
 - `backend/core`: Configuration, logging, OpenTelemetry tracing, exceptions, security primitives.
 - `backend/database`: Async SQLAlchemy engine, RLS session context helper, base models, Alembic migrations.

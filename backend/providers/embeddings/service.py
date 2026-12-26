@@ -1,6 +1,7 @@
 import hashlib
 import math
 import re
+import threading
 from abc import ABC, abstractmethod
 from functools import lru_cache
 
@@ -21,6 +22,13 @@ class EmbeddingProvider(ABC):
     @abstractmethod
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Generate normalized embeddings for a batch of document texts."""
+
+    def _checked(self, vector: list[float]) -> list[float]:
+        if len(vector) != self.dimension:
+            raise ValueError(
+                f"{self.model_name} returned {len(vector)} dimensions; the index expects {self.dimension}"
+            )
+        return vector
 
     async def embed_query(self, query: str) -> list[float]:
         """Generate embedding for a search query."""
@@ -82,12 +90,14 @@ class SentenceTransformersEmbeddingProvider(EmbeddingProvider):
         self.dimension = dimension
         self.device = None if device == "auto" else device
         self._model = None
+        self._load_lock = threading.Lock()
 
     def _get_model(self):
-        if self._model is None:
-            from sentence_transformers import SentenceTransformer
+        with self._load_lock:
+            if self._model is None:
+                from sentence_transformers import SentenceTransformer
 
-            self._model = SentenceTransformer(self.model_name, device=self.device)
+                self._model = SentenceTransformer(self.model_name, device=self.device)
         return self._model
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
@@ -98,12 +108,7 @@ class SentenceTransformersEmbeddingProvider(EmbeddingProvider):
             arr = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
             result: list[list[float]] = []
             for row in arr:
-                vec = [float(x) for x in row.tolist()]
-                if len(vec) < self.dimension:
-                    vec = vec + [0.0] * (self.dimension - len(vec))
-                elif len(vec) > self.dimension:
-                    vec = vec[: self.dimension]
-                result.append(vec)
+                result.append(self._checked([float(x) for x in row.tolist()]))
             return result
 
         return await asyncio.to_thread(_encode)
@@ -131,19 +136,14 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             resp = await client.post(
                 f"{self.base_url}/embeddings",
                 headers={"Authorization": f"Bearer {self.api_key}"},
-                json={"model": self.model_name, "input": texts},
+                json={"model": self.model_name, "input": texts, "dimensions": self.dimension},
             )
             resp.raise_for_status()
             data = resp.json()["data"]
             data.sort(key=lambda item: item["index"])
             vectors: list[list[float]] = []
             for item in data:
-                vec = [float(x) for x in item["embedding"]]
-                if len(vec) < self.dimension:
-                    vec = vec + [0.0] * (self.dimension - len(vec))
-                elif len(vec) > self.dimension:
-                    vec = vec[: self.dimension]
-                vectors.append(vec)
+                vectors.append(self._checked([float(x) for x in item["embedding"]]))
             return vectors
 
 
@@ -158,7 +158,9 @@ def get_embedding_provider(
 
     if provider == "hash_fallback":
         return HashFallbackEmbeddingProvider(dimension=settings.embedding_dimension)
-    if provider == "openai_compatible" and settings.llm_api_key:
+    if provider == "openai_compatible":
+        if not settings.llm_api_key:
+            raise RuntimeError("EMBEDDING_PROVIDER=openai_compatible needs LLM_API_KEY")
         return OpenAICompatibleEmbeddingProvider(
             model_name=model,
             api_key=settings.llm_api_key,

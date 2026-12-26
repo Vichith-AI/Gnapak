@@ -12,7 +12,7 @@ def main() -> None:
     parser.add_argument(
         "--queues",
         nargs="+",
-        default=["ingestion", "extraction", "consolidation"],
+        default=["ingestion"],
         help="Queues to consume",
     )
     parser.add_argument("--processes", type=int, default=1)

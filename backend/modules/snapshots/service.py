@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import (
@@ -18,6 +18,43 @@ from backend.database.models import (
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
 
 
+async def lock_project(session: AsyncSession, project_id: UUID) -> None:
+    """Serialise per-project writes (versions, sequence numbers) until commit."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": str(project_id)}
+    )
+
+
+async def invalidate_snapshot(session: AsyncSession, project_id: UUID) -> None:
+    """Mark the cached snapshot stale so the next read rebuilds it."""
+    await lock_project(session, project_id)
+    await session.execute(
+        update(MemorySnapshot)
+        .where(MemorySnapshot.project_id == project_id, MemorySnapshot.is_current.is_(True))
+        .values(is_current=False)
+    )
+
+
+async def _current_snapshot(session: AsyncSession, project_id: UUID) -> MemorySnapshot | None:
+    return await session.scalar(
+        select(MemorySnapshot)
+        .where(MemorySnapshot.project_id == project_id, MemorySnapshot.is_current.is_(True))
+        .order_by(MemorySnapshot.version_number.desc())
+        .limit(1)
+    )
+
+
+async def get_or_build_snapshot(
+    session: AsyncSession, *, workspace_id: UUID, project_id: UUID
+) -> MemorySnapshot:
+    if existing := await _current_snapshot(session, project_id):
+        return existing
+    await lock_project(session, project_id)
+    if existing := await _current_snapshot(session, project_id):
+        return existing
+    return await build_project_snapshot(session, workspace_id=workspace_id, project_id=project_id)
+
+
 async def build_project_snapshot(
     session: AsyncSession,
     *,
@@ -25,6 +62,7 @@ async def build_project_snapshot(
     project_id: UUID,
 ) -> MemorySnapshot:
     """Create a new immutable versioned project state snapshot from verified/active knowledge."""
+    await lock_project(session, project_id)
     project = await session.scalar(select(Project).where(Project.id == project_id))
     project_name = project.name if project else "Project"
     project_desc = project.description if project else ""
@@ -178,19 +216,7 @@ async def get_current_snapshot(
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
     if refresh:
         return await build_project_snapshot(session, workspace_id=workspace_id, project_id=project_id)
-    existing = await session.scalar(
-        select(MemorySnapshot)
-        .where(
-            MemorySnapshot.workspace_id == workspace_id,
-            MemorySnapshot.project_id == project_id,
-            MemorySnapshot.is_current.is_(True),
-        )
-        .order_by(MemorySnapshot.version_number.desc())
-        .limit(1)
-    )
-    if existing is not None:
-        return existing
-    return await build_project_snapshot(session, workspace_id=workspace_id, project_id=project_id)
+    return await get_or_build_snapshot(session, workspace_id=workspace_id, project_id=project_id)
 
 
 async def list_snapshot_history(

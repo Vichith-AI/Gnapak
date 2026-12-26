@@ -1,14 +1,14 @@
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.exceptions import NotFoundError, ValidationError
+from backend.core.exceptions import AuthorizationError, NotFoundError, ValidationError
 from backend.database.models import (
-    ContextSnapshot,
     Decision,
     Entity,
     Episode,
@@ -25,6 +25,7 @@ from backend.modules.security.service import (
     get_redis,
     record_audit_log,
 )
+from backend.modules.snapshots.service import invalidate_snapshot, lock_project
 from backend.providers.extraction.service import get_extraction_provider
 
 
@@ -227,18 +228,22 @@ async def get_session_history(
 # --- Memory Write & Validation Pipeline ---
 
 def _detect_statement_conflict(existing: str, candidate: str) -> bool:
-    """Heuristic contradiction check: shared key subject + opposing polarity or numeric/model divergence."""
-    e_low = existing.lower()
-    c_low = candidate.lower()
-    e_words = {w for w in e_low.split() if len(w) > 4}
-    c_words = {w for w in c_low.split() if len(w) > 4}
-    overlap = len(e_words & c_words)
-    if overlap < 2:
+    """Flag a *possible* contradiction for review. A lexical heuristic, not reasoning.
+
+    Catches opposite polarity on a shared subject, and two near-identical statements
+    that differ in a value ("engine is PostgreSQL" vs "engine is MySQL").
+    """
+    e_low, c_low = existing.lower(), candidate.lower()
+    e_words = set(re.findall(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*", e_low))
+    c_words = set(re.findall(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*", c_low))
+    if len({w for w in e_words & c_words if len(w) > 4}) < 2:
         return False
     neg_markers = ("not ", "never ", "deprecated", "replaced", "removed", "instead of", "no longer")
-    e_neg = any(m in e_low for m in neg_markers)
-    c_neg = any(m in c_low for m in neg_markers)
-    return e_neg != c_neg
+    if any(m in e_low for m in neg_markers) != any(m in c_low for m in neg_markers):
+        return True
+    only_e, only_c = e_words - c_words, c_words - e_words
+    similarity = len(e_words & c_words) / len(e_words | c_words)
+    return bool(only_e) and bool(only_c) and similarity >= 0.6
 
 
 async def record_memory(
@@ -260,6 +265,7 @@ async def record_memory(
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="write")
     if not content.strip():
         raise ValidationError("Memory content cannot be empty")
+    await lock_project(session, project_id)
 
     if idempotency_key:
         existing_ev = await session.scalar(
@@ -307,6 +313,8 @@ async def record_memory(
             episode.status = "completed"
             episode.ended_at = datetime.now(UTC)
 
+    if auto_approve and not principal.can_review:
+        raise AuthorizationError("Only a human user or admin key can auto-approve memory")
     ev_status = "approved" if auto_approve else "pending"
     mem_event = MemoryEvent(
         workspace_id=workspace_id,
@@ -504,12 +512,7 @@ async def record_memory(
             session.add(rel_row)
             await session.flush()
 
-    # Invalidate context snapshots
-    await session.execute(
-        update(ContextSnapshot)
-        .where(ContextSnapshot.project_id == project_id, ContextSnapshot.invalidated_at.is_(None))
-        .values(invalidated_at=datetime.now(UTC))
-    )
+    await invalidate_snapshot(session, project_id)
 
     session.add(
         UsageRecord(
@@ -542,6 +545,11 @@ async def record_memory(
     }
 
 
+def _require_reviewer_for_trusted(principal: AuthPrincipal, status: str) -> None:
+    if status in {"accepted", "verified", "approved", "consolidated"} and not principal.can_review:
+        raise AuthorizationError("Changing approved knowledge requires a human user or admin key")
+
+
 async def update_or_supersede_memory(
     session: AsyncSession,
     *,
@@ -555,11 +563,14 @@ async def update_or_supersede_memory(
 ) -> dict[str, Any]:
     """Perform an auditable lifecycle transition or bitemporal supersession on a fact/decision/event."""
     now = datetime.now(UTC)
+    if operation in {"approve", "verify"} and not principal.can_review:
+        raise AuthorizationError("Only a human user or admin key can approve or verify memory")
 
     # Locate target across Fact, Decision, or MemoryEvent
     fact = await session.scalar(select(Fact).where(Fact.id == memory_id, Fact.workspace_id == workspace_id))
     if fact is not None:
         await authorize_project_in_session(session, principal, workspace_id, fact.project_id, required_scope="write")
+        _require_reviewer_for_trusted(principal, fact.status)
         if operation in {"approve", "verify"}:
             fact.status = "verified" if operation == "verify" else "accepted"
             fact.updated_at = now
@@ -595,8 +606,8 @@ async def update_or_supersede_memory(
                 topic=fact.topic,
                 statement=replacement_content.strip(),
                 fact_type=fact.fact_type,
-                status="accepted",
-                confidence=0.9,
+                status="accepted" if principal.can_review else "proposed",
+                confidence=0.9 if principal.can_review else 0.75,
                 valid_from=now,
                 transaction_at=now,
                 metadata_={"supersedes_id": str(fact.id), "reason": reason, "memory_event_id": str(mem_ev.id)},
@@ -616,7 +627,7 @@ async def update_or_supersede_memory(
                     memory_event_id=mem_ev.id,
                     evidence_type="manual_approval",
                     stance="supporting",
-                    excerpt=reason or replacement_content[:300],
+                    excerpt=replacement_content.strip()[:300],
                     confidence=0.95,
                 )
             )
@@ -634,11 +645,13 @@ async def update_or_supersede_memory(
             project_id=fact.project_id,
             details={"reason": reason, "new_id": new_id},
         )
+        await invalidate_snapshot(session, fact.project_id)
         return {"id": str(fact.id), "record_type": "fact", "status": fact.status, "replacement_id": new_id}
 
     dec = await session.scalar(select(Decision).where(Decision.id == memory_id, Decision.workspace_id == workspace_id))
     if dec is not None:
         await authorize_project_in_session(session, principal, workspace_id, dec.project_id, required_scope="write")
+        _require_reviewer_for_trusted(principal, dec.status)
         if operation in {"approve", "verify"}:
             dec.status = "verified" if operation == "verify" else "accepted"
             dec.updated_at = now
@@ -661,7 +674,7 @@ async def update_or_supersede_memory(
                 topic=dec.topic,
                 summary=replacement_content.strip(),
                 rationale=reason or "Supersedes prior decision.",
-                status="accepted",
+                status="accepted" if principal.can_review else "proposed",
                 decided_by=principal.actor_id,
                 valid_from=now,
                 transaction_at=now,
@@ -687,6 +700,7 @@ async def update_or_supersede_memory(
             project_id=dec.project_id,
             details={"reason": reason, "new_id": new_id},
         )
+        await invalidate_snapshot(session, dec.project_id)
         return {"id": str(dec.id), "record_type": "decision", "status": dec.status, "replacement_id": new_id}
 
     ev = await session.scalar(
@@ -694,6 +708,7 @@ async def update_or_supersede_memory(
     )
     if ev is not None:
         await authorize_project_in_session(session, principal, workspace_id, ev.project_id, required_scope="write")
+        _require_reviewer_for_trusted(principal, ev.validation_status)
         if operation in {"approve", "verify"}:
             ev.validation_status = "approved"
         elif operation in {"reject", "retract"}:
@@ -710,6 +725,7 @@ async def update_or_supersede_memory(
             project_id=ev.project_id,
             details={"reason": reason},
         )
+        await invalidate_snapshot(session, ev.project_id)
         return {"id": str(ev.id), "record_type": "memory_event", "status": ev.validation_status, "replacement_id": None}
 
     raise NotFoundError("Memory record not found")
@@ -756,6 +772,7 @@ async def report_stale_context(
                 confidence=0.85,
             )
         )
+        await invalidate_snapshot(session, fact.project_id)
         return {"memory_id": str(fact.id), "status": "disputed", "report_event_id": str(ev_row.id)}
 
     dec = await session.scalar(select(Decision).where(Decision.id == memory_id, Decision.workspace_id == workspace_id))
@@ -788,6 +805,7 @@ async def report_stale_context(
                 confidence=0.85,
             )
         )
+        await invalidate_snapshot(session, dec.project_id)
         return {"memory_id": str(dec.id), "status": "disputed", "report_event_id": str(ev_row.id)}
 
     raise NotFoundError("Target memory record not found")
