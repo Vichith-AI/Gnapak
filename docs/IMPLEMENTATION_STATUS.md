@@ -1,6 +1,21 @@
 # Gnapak (Context Engine) — Implementation Status
 
-> Living engineering log maintained per Milestone.
+> Historical milestone log below. Current refinement verification is recorded here first.
+
+## Refinement verification, 2026-12-26
+
+- Whole-record retrieval, bounded replies, explicit weak matches, source drill-down, current
+  project briefs, task scope/refs/workers/handover, and bulk review are implemented.
+- Console rebuilt around Home, Knowledge, Review, Tasks, Ask, Map and Settings. File-derived
+  facts/decisions now reach Review; the reader polls ingestion; Sessions exposes saved records.
+- Full suite: 54 passed (baseline 52 plus file-review and authorization regressions), one PyMuPDF warning.
+- Production build: 16 static pages; web and TypeScript SDK type checks passed; npm production audit: zero vulnerabilities.
+- Sample/private retrieval and the 30,000-record scale run repeated with fallback providers;
+  exact totals and remaining verification limits are in [REFINEMENT_PLAN.md](REFINEMENT_PLAN.md).
+- Real models are not benchmarked; graph rebuild is deferred. This branch is for review,
+  not a deployment. See [BRIEF.md](BRIEF.md) for supported behavior and limits.
+
+## Original milestones (historical)
 
 ## Environment Audit
 - **Repository initial state**: Empty directory (`d:\Gnapak`), initialized Git repository.

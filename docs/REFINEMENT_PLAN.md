@@ -142,7 +142,7 @@ Every page except Account at 1440 pixels; Home, Knowledge, Review, Connect an ag
 Flows: make a project, report, correct, approve four at once, make a key, tick a step, add a note, quick search,
 expired sign-in, upload and read a file.
 
-### Not checked yet
+### Not checked at the previous handover (see latest verification below)
 
 - Tasks, Ask, Map, People, Usage, Account, file reader and dialogs at 375 pixels.
 - Adding a person, changing a role, renaming, editing and deleting a project, revoking a key, changing the password.
@@ -150,7 +150,7 @@ expired sign-in, upload and read a file.
 - What a viewer (read only) sees; the sign-in page for agents (`/oauth/authorize`) with the new styles.
 - Keyboard use and contrast. There are no automatic console tests.
 
-### Still to build
+### Still to build at the previous handover (see latest verification below)
 
 1. The project brief takes about 0.6 s with 30,000 records; it is the slowest page.
 2. A sentence taken from a file is stored as waiting for review, but the Review page lists saved records only
@@ -203,3 +203,77 @@ expired sign-in, upload and read a file.
   to create `.git/index.lock` with permission denied. No commit was made, and the full test run remains blocked.
 - The Gnapak MCP connector is now available. Resumed the existing task (10/18 steps done) and left a handoff note.
   No step was marked done and no live knowledge records were modified.
+
+### Full-access continuation — 2026-12-26
+
+Access is restored. TCP connections to `127.0.0.1:5432` and `:6379` worked; `wsl -d Ubuntu -- true`
+exited successfully. The waiting handoff was committed as `5c433f8`. The baseline suite matched
+the expected **52 passed**, one PyMuPDF deprecation warning, in 144.33 seconds.
+
+Completed since that handover:
+
+- `c16276d`: Review includes independent file-extracted facts and decisions, source reading,
+  stale-report flags, filters, database pagination and matching brief counts. Statements belonging
+  to a saved record are not listed twice. The regression failed before the change and passed after.
+- Contradictions now catch “stored as X, never as Y” against the reversal or an affirmative Y.
+  Tests also cover agreement and unrelated subjects. This remains a wording rule.
+- The brief fetches trusted and pending records separately using date order and combines two
+  counts. With 30,000 invented records it took 439 ms, versus 668 ms immediately before the change.
+  Search and save still work at scale; this is a local run, not a concurrent load test.
+- File readers poll while queued/processing. Before the fix a completed ingestion left the open
+  reader on “Reading”; after the fix it showed Ready and the edited content. File editing saved
+  version 2. Ingestion was invoked directly for that local test, without a background worker.
+- Sessions now use the API's `episode_id` as their React key and expose the saved records with
+  status and links. Before this change only the session heading appeared and React reported a key warning.
+- A security regression covers anonymous/viewer access, read-only keys, a project-bound admin
+  key and revocation. The prior 53-pass full run includes the file-review regression; the final
+  run also includes this additional authorization test.
+- Migration 0003 downgraded to 0002 and upgraded to head successfully on the separate local
+  test database. No development or live migration was run. The downgrade leaves the database-wide
+  text-match function flag and shared extensions in place; deployment notes now explain this.
+- Updated the brief, README, API/MCP, architecture, database, status and deployment docs.
+  [SEARCH_COMPARISON.md](SEARCH_COMPARISON.md) records upstream licence/feature checks and
+  why no new engine or model was adopted. No model was downloaded and no paid service was used.
+
+Browser checks used an isolated local account and invented ferry-booking project, never the
+local copy of real records. At 375 pixels: Tasks (create, read, tick, note), Ask (task answer),
+People, Usage, Account, Review (including approving a file statement), file reader/editor,
+dialogs and agent consent. Also checked project rename/description, record title-only correction
+and replacement history, populated Sessions with saved text, adding a person and changing their
+role. A viewer could read Review and Tasks but had no approval/new-task/note controls and disabled
+step buttons. Dialog initial focus and Escape dismissal worked. The delete-project confirmation
+was inspected, without submitting it. Password change, final deletion and revocation behavior
+are covered by API tests rather than final browser submissions. Map was checked only in its empty
+state on the phone; populated graph correctness remains deferred. Broad keyboard and screen-reader
+audits and automatic console tests are still missing.
+
+Reconfirmed scores, same questions and 1,500-token budget:
+
+| Measure | Private rerun | Sample rerun | Sample + 30,000 records |
+|---|---|---|---|
+| Right record first | 76.8% | 90.5% | 81.0% |
+| Top three | 83.9% | 97.6% | 90.5% |
+| First, held-out half | 71.4% | 95.2% | 85.7% |
+| Correct unknowns | 6/6 | 6/6 | 4/6 |
+| False unknowns | 2/56 | 3/42 | 3/42 |
+| Median / maximum answer tokens | 609 / 1,314 | 138 / 856 | 143 / 986 |
+| Median search | 157 ms | 118 ms | 200 ms |
+| Tokens returned by saving the set | 4,102 | 2,220 | — |
+
+All use fallback word matching and test vectors, not a real meaning model. The sample/private
+held-out sets were not edited. Only aggregate private results are recorded here. Small timing
+differences from earlier runs are normal; they are not a production performance guarantee.
+
+Remaining limits: real-model evaluation needs a separately approved download/provider; graph
+rebuild is deferred; older records can lack an author; review UI shows one batch of 50 (the API
+is paged); there is no automated console suite or independent penetration test. The brief still
+takes about 0.44 s at 30,000 records. Conflicts and extraction can still duplicate or miss statements.
+The full Docker/deployment procedure has not been exercised. Do not describe this as production
+readiness or a measured win over another memory product.
+
+Final verification in this continuation: **54 passed**, one PyMuPDF warning, in 146.60 seconds;
+console production build passed (16 static pages); web and TypeScript SDK type checks passed;
+`npm audit --omit=dev` reported zero vulnerabilities. Ruff is not installed in this virtualenv.
+The production console also changed from Reading to Ready with version 3's updated text after
+ingestion, without navigation, reload or development hot reload. Account was checked at 1440 pixels.
+The application security review and its limits are in [SECURITY_REVIEW.md](SECURITY_REVIEW.md).

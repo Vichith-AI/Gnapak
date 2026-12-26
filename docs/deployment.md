@@ -1,5 +1,33 @@
 # Gnapak — Deployment Guide
 
+## Refinement release: founder-operated steps
+
+This branch has only been tested locally. Deployment, live migrations and model downloads
+require the founder's approval. Do not use test commands against a live database.
+
+1. Back up the database and blob store; confirm the backup can be restored. Record the
+   previous application revision and provider settings.
+2. Review migration `0003_records_and_handover` with the database operator. It requires
+   `btree_gin` and attempts a database-wide `LEAKPROOF` flag on the built-in text-match
+   function so FTS indexes work through RLS. Run with appropriate migration rights. If the
+   function change is refused, search stays correct but may be slow. Its downgrade leaves
+   the function flag and shared extensions in place; it is not a complete operational rollback.
+3. Apply `alembic upgrade head` during a coordinated release; deploy API, MCP, worker and
+   console from the same revision. Use the runtime role for services, never the migration role.
+4. Run `python infrastructure/scripts/backfill_records.py --dry-run`. Check the intended
+   embedding provider, cost and dimension before running without `--dry-run`. The current
+   vector columns are 1024-dimensional. Do not mix incompatible model vectors.
+5. Check health, login, project brief, three ordinary questions, source reading, a file upload
+   through the worker and approval of a disposable test record. Confirm a read-only key
+   cannot write and an ordinary write key cannot approve or alter trusted knowledge.
+6. Check logs and ingestion jobs. For application rollback, stop the new services and restore
+   the prior revision/configuration with a schema-compatible plan. Restore backups if schema
+   rollback would discard new records; do not improvise a destructive downgrade on live data.
+
+Use `APP_ENV=production`, unique secrets, TLS, explicit origins and production storage.
+The application rejects development secrets in production. Configure public URLs for the
+actual deployment; example domains below are placeholders. Never publish `.env` or keys.
+
 ## One Ubuntu server behind a Cloudflare Tunnel
 
 Follow [lightsail-setup.md](lightsail-setup.md). Service files and the settings template are in

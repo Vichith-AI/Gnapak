@@ -19,10 +19,30 @@ Gnapak is a cloud-first, multi-tenant **persistent context infrastructure** for 
 - `apps/api`: FastAPI REST API (`/v1/...`, OpenAPI, health, metrics).
 - `apps/mcp`: Official Python MCP SDK Streamable HTTP remote server (`/mcp`).
 - `apps/workers`: Dramatiq workers for the `ingestion` queue.
-- `apps/web`: Next.js + React + TypeScript + Tailwind + shadcn-style developer dashboard.
+- `apps/web`: Next.js + React + TypeScript + Tailwind console: Home, Knowledge, Review, Tasks, Ask, Map and Settings.
 - `backend/core`: Configuration, logging, OpenTelemetry tracing, exceptions, security primitives.
 - `backend/database`: Async SQLAlchemy engine, RLS session context helper, base models, Alembic migrations.
 - `backend/modules/*`: Domain services (`organizations`, `workspaces`, `projects`, `sources`, `ingestion`, `retrieval`, `memory`, `knowledge`, `snapshots`, `security`, `analytics`).
 - `backend/providers/*`: Pluggable adapters (`embeddings`, `reranking`, `extraction`, `storage`).
 - `sdk/python` & `sdk/typescript`: Official client SDKs calling the `/v1` REST API.
 - `tests/`: Unit, integration, retrieval, security/RLS, and 100-question evaluation suites.
+
+## Whole records and handover (migration 0003)
+
+Saved memory stays whole in `memory_events`, with its own title, weighted text index and
+optional 1024-dimensional embedding. Parsing preserves decision dates and reasons. Search
+combines record, file, fact/decision, graph, session and task candidates, ranks relevance
+before trust tie-breaks, and returns one list. Project-local word rarity helps ordinary
+questions; weak matches are explicit. Responses are layered to fit a token budget.
+
+`backend/modules/briefing` builds a current brief from records and tasks. Approved and
+pending records are fetched separately in date order to use the existing index. The brief
+is assembled on demand; older immutable snapshots remain available separately.
+`library` supplies paged record browsing, source reading and a review queue covering both
+saved records and independent extracted statements. Review changes flow through the same
+memory service as MCP, including the trusted-record protection after a stale report.
+
+Task scope, refs, worker and activity are stored explicitly. Progress and handover notes
+live in `task_entries`; durable findings may link back through `memory_events.task_id`.
+The server tells agents to start with context/tasks and leave progress and a handover.
+This helps continuity but cannot force an arbitrary client to follow those instructions.
