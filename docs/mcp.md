@@ -36,3 +36,18 @@
 - `continue_previous_work`
 - `review_architecture_change`
 - `save_session_learnings`
+
+## Signing in with OAuth (ChatGPT and other clients without API keys)
+
+Give the client only the server URL, for example `https://gnapak.vichith.in/mcp`. It discovers the
+sign-in pages, registers itself and opens Gnapak, where a workspace owner or admin picks one project
+and allows read-only or read and write access.
+
+- The client receives a project-scoped API key valid for 90 days. It appears under **Connect agents**
+  as "<client> (sign-in)" and can be revoked there. There are no refresh tokens: after 90 days the
+  user signs in again.
+- Authorization code with PKCE (S256) only; codes last 5 minutes and work once.
+- Anyone can register a client, so check the address shown on the consent page before allowing.
+- Redirect URIs must use https, or http on localhost. Apps that use a custom URL scheme are refused.
+- Routing: `/.well-known` goes to the MCP server, `/v1/oauth/*` to the API, `/oauth/authorize` to the web app.
+

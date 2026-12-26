@@ -46,7 +46,7 @@ export async function apiFetch<T = any>(
   });
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const msg = json?.error?.message || json?.detail || `HTTP ${resp.status}`;
+    const msg = json?.error?.message || json?.error_description || json?.detail || `HTTP ${resp.status}`;
     throw new Error(msg);
   }
   return (json.data !== undefined ? json.data : json) as T;

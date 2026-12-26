@@ -12,6 +12,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 from sqlalchemy import select
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from backend.core.config import get_settings
 from backend.core.exceptions import (
@@ -35,6 +37,7 @@ from backend.modules.memory.service import (
     report_stale_context as svc_report_stale,
     update_or_supersede_memory as svc_update_memory,
 )
+from backend.modules.oauth.service import server_metadata
 from backend.modules.projects.service import list_projects as svc_list_projects
 from backend.modules.retrieval.engine import hybrid_search
 from backend.modules.security.service import (
@@ -165,6 +168,11 @@ def create_mcp_server() -> MCPServer:
             validate_token_resource=False,
         ),
     )
+
+    # Behind one domain, /.well-known is routed here, so sign-in discovery is served here too
+    @mcp.custom_route("/.well-known/oauth-authorization-server", methods=["GET"])
+    async def authorization_server_metadata(request: Request) -> JSONResponse:
+        return JSONResponse(server_metadata(), headers={"Access-Control-Allow-Origin": "*"})
 
     # ------------------------------------------------------------------
     # MCP TOOLS
