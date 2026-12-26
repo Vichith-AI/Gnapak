@@ -1,0 +1,105 @@
+from fastapi import APIRouter, Depends, status
+
+from apps.api.deps import get_current_principal, get_request_id
+from apps.api.schemas import (
+    ApiEnvelope,
+    AuthResponse,
+    LoginRequest,
+    RegisterRequest,
+    ResponseMeta,
+    UserOut,
+    WorkspaceOut,
+)
+from backend.modules.security.service import (
+    AuthPrincipal,
+    authenticate_user,
+    register_user,
+)
+from backend.modules.workspaces.service import list_user_workspaces
+
+router = APIRouter(prefix="/v1/auth", tags=["auth"])
+
+
+@router.post("/register", response_model=ApiEnvelope[AuthResponse], status_code=status.HTTP_201_CREATED)
+async def register(
+    payload: RegisterRequest,
+    request_id: str = Depends(get_request_id),
+) -> ApiEnvelope[AuthResponse]:
+    user, ws, token = await register_user(
+        email=payload.email,
+        password=payload.password,
+        full_name=payload.full_name,
+        organization_name=payload.organization_name,
+        workspace_name=payload.workspace_name,
+    )
+    ws_out = WorkspaceOut(
+        id=ws.id,
+        organization_id=ws.organization_id,
+        name=ws.name,
+        slug=ws.slug,
+        settings=ws.settings,
+        role="owner",
+        created_at=ws.created_at,
+    )
+    return ApiEnvelope(
+        data=AuthResponse(
+            access_token=token,
+            user=UserOut.model_validate(user),
+            default_workspace=ws_out,
+        ),
+        meta=ResponseMeta(request_id=request_id),
+    )
+
+
+@router.post("/login", response_model=ApiEnvelope[AuthResponse])
+async def login(
+    payload: LoginRequest,
+    request_id: str = Depends(get_request_id),
+) -> ApiEnvelope[AuthResponse]:
+    user, token = await authenticate_user(email=payload.email, password=payload.password)
+    principal = AuthPrincipal(
+        kind="user",
+        user_id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+    )
+    workspaces = await list_user_workspaces(principal)
+    default_ws = None
+    if workspaces:
+        ws, role = workspaces[0]
+        default_ws = WorkspaceOut(
+            id=ws.id,
+            organization_id=ws.organization_id,
+            name=ws.name,
+            slug=ws.slug,
+            settings=ws.settings,
+            role=role,
+            created_at=ws.created_at,
+        )
+    return ApiEnvelope(
+        data=AuthResponse(
+            access_token=token,
+            user=UserOut.model_validate(user),
+            default_workspace=default_ws,
+        ),
+        meta=ResponseMeta(request_id=request_id),
+    )
+
+
+@router.get("/me", response_model=ApiEnvelope[dict])
+async def me(
+    principal: AuthPrincipal = Depends(get_current_principal),
+    request_id: str = Depends(get_request_id),
+) -> ApiEnvelope[dict]:
+    return ApiEnvelope(
+        data={
+            "kind": principal.kind,
+            "user_id": str(principal.user_id) if principal.user_id else None,
+            "email": principal.email,
+            "full_name": principal.full_name,
+            "workspace_id": str(principal.workspace_id) if principal.workspace_id else None,
+            "project_id": str(principal.project_id) if principal.project_id else None,
+            "scopes": principal.scopes,
+        },
+        meta=ResponseMeta(request_id=request_id),
+    )

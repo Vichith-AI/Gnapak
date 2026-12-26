@@ -1,0 +1,33 @@
+# Gnapak — Remote MCP Server Guide
+
+## Transport & Security
+- **Protocol**: Model Context Protocol (MCP) Python SDK 2.x, **Streamable HTTP** transport at `/mcp` (`http://localhost:8001/mcp` locally, `https://api.contextengine.com/mcp` in production).
+- **Authentication**: Bearer token (`Authorization: Bearer ctx_live_...`) validated via `GnapakTokenVerifier`.
+- **Origin & DNS Rebinding Protection**: `TransportSecuritySettings` validates `Host` and `Origin` headers.
+- **Permission Isolation**: Read-only API keys (`["read", "mcp"]`) are blocked from `record_memory`, `update_memory`, and `report_stale_context`.
+
+## Tools (10)
+1. `search_context` — Multi-channel hybrid retrieval with RRF + reranking + citations.
+2. `get_project_context` — Immutable project snapshot + optional focused search.
+3. `get_entity_context` — Entity profile, facts, and direct relationships.
+4. `get_decisions` — Bitemporal decisions with supersession history.
+5. `get_related_context` — Recursive SQL graph traversal (`depth` 1..4).
+6. `get_source_content` — Raw source document text / section retrieval.
+7. `get_session_history` — Episodic session summaries, messages, and unfinished tasks.
+8. `record_memory` — Idempotent write pipeline with conflict detection & provenance.
+9. `update_memory` — Verify, approve, reject, retract, or bitemporally supersede records.
+10. `report_stale_context` — Flag outdated/contradictory context with contradicting evidence.
+
+## Resources (6)
+- `context://projects/{id}/overview`
+- `context://projects/{id}/snapshot`
+- `context://projects/{id}/architecture`
+- `context://projects/{id}/decisions`
+- `context://projects/{id}/issues`
+- `context://projects/{id}/entities/{entity}`
+
+## Prompts (4)
+- `initialize_project_session`
+- `continue_previous_work`
+- `review_architecture_change`
+- `save_session_learnings`

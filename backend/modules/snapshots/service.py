@@ -1,0 +1,212 @@
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.database.models import (
+    Decision,
+    Document,
+    Entity,
+    Episode,
+    Fact,
+    MemorySnapshot,
+    Project,
+    Relationship,
+)
+from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
+
+
+async def build_project_snapshot(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    project_id: UUID,
+) -> MemorySnapshot:
+    """Create a new immutable versioned project state snapshot from verified/active knowledge."""
+    project = await session.scalar(select(Project).where(Project.id == project_id))
+    project_name = project.name if project else "Project"
+    project_desc = project.description if project else ""
+
+    max_ver = await session.scalar(
+        select(func.coalesce(func.max(MemorySnapshot.version_number), 0)).where(
+            MemorySnapshot.project_id == project_id
+        )
+    )
+    next_ver = int(max_ver or 0) + 1
+
+    # Gather verified/accepted/proposed knowledge
+    entities = (
+        await session.scalars(
+            select(Entity)
+            .where(Entity.project_id == project_id)
+            .order_by(Entity.confidence.desc(), Entity.updated_at.desc())
+            .limit(40)
+        )
+    ).all()
+    tech_stack = [
+        e.canonical_name
+        for e in entities
+        if e.entity_type in {"framework", "model", "technology", "service", "database"}
+    ][:20]
+
+    decisions = (
+        await session.scalars(
+            select(Decision)
+            .where(
+                Decision.project_id == project_id,
+                Decision.valid_to.is_(None),
+                Decision.status.in_(["verified", "accepted", "proposed"]),
+            )
+            .order_by(Decision.transaction_at.desc())
+            .limit(15)
+        )
+    ).all()
+
+    facts = (
+        await session.scalars(
+            select(Fact)
+            .where(
+                Fact.project_id == project_id,
+                Fact.valid_to.is_(None),
+                Fact.status.in_(["verified", "accepted", "proposed", "disputed"]),
+            )
+            .order_by(Fact.transaction_at.desc())
+            .limit(30)
+        )
+    ).all()
+
+    episodes = (
+        await session.scalars(
+            select(Episode)
+            .where(Episode.project_id == project_id)
+            .order_by(Episode.started_at.desc())
+            .limit(10)
+        )
+    ).all()
+
+    docs = (
+        await session.scalars(
+            select(Document)
+            .where(Document.project_id == project_id, Document.deleted_at.is_(None))
+            .order_by(Document.updated_at.desc())
+            .limit(25)
+        )
+    ).all()
+
+    rels = (
+        await session.execute(
+            select(Relationship, Entity.canonical_name)
+            .join(Entity, Entity.id == Relationship.source_entity_id)
+            .where(Relationship.project_id == project_id, Relationship.valid_to.is_(None))
+            .limit(25)
+        )
+    ).all()
+    entity_names = {e.id: e.canonical_name for e in entities}
+
+    known_issues = [
+        {"id": str(f.id), "statement": f.statement, "status": f.status}
+        for f in facts
+        if f.fact_type == "issue" or f.status == "disputed"
+    ][:15]
+
+    active_work = []
+    for f in facts:
+        if f.fact_type == "task":
+            active_work.append({"type": "task", "id": str(f.id), "description": f.statement})
+    for ep in episodes:
+        for t in ep.unfinished_tasks or []:
+            active_work.append(
+                {"type": "unfinished_session_task", "session_key": ep.session_key, "description": t}
+            )
+
+    arch_lines = [f.statement for f in facts if f.fact_type == "technical"][:8]
+    architecture_summary = "\n".join(arch_lines) if arch_lines else "Architecture facts pending ingestion."
+
+    await session.execute(
+        update(MemorySnapshot)
+        .where(MemorySnapshot.project_id == project_id, MemorySnapshot.is_current.is_(True))
+        .values(is_current=False)
+    )
+
+    snap = MemorySnapshot(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        version_number=next_ver,
+        overview=f"{project_name}: {project_desc}".strip(": "),
+        architecture_summary=architecture_summary,
+        tech_stack=tech_stack,
+        key_decisions=[
+            {"id": str(d.id), "title": d.title, "summary": d.summary, "status": d.status}
+            for d in decisions
+        ],
+        current_status=(
+            f"{len(docs)} documents indexed, {len(facts)} active facts, "
+            f"{len(decisions)} decisions, {len(known_issues)} known issues."
+        ),
+        known_issues=known_issues,
+        active_work=active_work[:20],
+        dependencies=[
+            {
+                "source": src_name,
+                "relation": rel.relation_type,
+                "target": entity_names.get(rel.target_entity_id, str(rel.target_entity_id)),
+            }
+            for rel, src_name in rels
+        ],
+        source_refs=[
+            {"document_id": str(d.id), "filename": d.filename, "title": d.title, "status": d.status}
+            for d in docs
+        ],
+        is_current=True,
+        created_at=datetime.now(UTC),
+    )
+    session.add(snap)
+    await session.flush()
+    return snap
+
+
+async def get_current_snapshot(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    project_id: UUID,
+    principal: AuthPrincipal,
+    refresh: bool = False,
+) -> MemorySnapshot:
+    await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
+    if refresh:
+        return await build_project_snapshot(session, workspace_id=workspace_id, project_id=project_id)
+    existing = await session.scalar(
+        select(MemorySnapshot)
+        .where(
+            MemorySnapshot.workspace_id == workspace_id,
+            MemorySnapshot.project_id == project_id,
+            MemorySnapshot.is_current.is_(True),
+        )
+        .order_by(MemorySnapshot.version_number.desc())
+        .limit(1)
+    )
+    if existing is not None:
+        return existing
+    return await build_project_snapshot(session, workspace_id=workspace_id, project_id=project_id)
+
+
+async def list_snapshot_history(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    project_id: UUID,
+    principal: AuthPrincipal,
+) -> list[MemorySnapshot]:
+    await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
+    rows = (
+        await session.scalars(
+            select(MemorySnapshot)
+            .where(MemorySnapshot.workspace_id == workspace_id, MemorySnapshot.project_id == project_id)
+            .order_by(MemorySnapshot.version_number.desc())
+            .limit(25)
+        )
+    ).all()
+    return list(rows)
