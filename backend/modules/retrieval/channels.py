@@ -28,6 +28,8 @@ from backend.providers.embeddings.service import get_embedding_provider
 LIVE = ("verified", "accepted", "approved", "consolidated", "proposed", "pending", "disputed")
 KINDS = {"semantic": "note", "episodic": "session note", "procedural": "how-to", "task": "to-do"}
 _WEIGHTS = literal_column("'{0.1,0.2,0.4,1.0}'::float4[]")
+_COMPARE_ALL = 4000  # up to this many rows, compare every vector
+_READ_AT_MOST = 3000  # records ranked per question
 _ANSWERING_LEVELS = ("child", "code_symbol", "table")
 
 
@@ -38,11 +40,37 @@ def _match(model: Any, terms: list[Term]) -> tuple[Any, Any]:
         for lexeme, factor in t.lexemes.items():
             lexemes[lexeme] = max(lexemes.get(lexeme, 0.0), factor * t.weight)
     queries = {x: tsquery(x) for x in lexemes}
+    # Rare words choose the candidates. Common ones only help to order them, or every record
+    # holding "app" would be read for a question about one of them.
+    size = {x: n for t in terms for x, n in t.found_in.items()}
+    picked, read = [], 0
+    for lexeme in sorted(size, key=lambda x: size[x]):
+        if picked and read + size[lexeme] > _READ_AT_MOST:
+            break
+        picked.append(lexeme)
+        read += size[lexeme]
     rank = sum(
         (func.ts_rank(_WEIGHTS, model.search_tsv, q, type_=Float) * lexemes[x] for x, q in queries.items()),
         literal_column("0.0"),
     )
-    return or_(*[model.search_tsv.op("@@")(q) for q in queries.values()]), rank
+    return or_(*[model.search_tsv.op("@@")(queries[x]) for x in picked or queries]), rank
+
+
+async def _by_distance(session: AsyncSession, model: Any, project_id: UUID, vector: list[float]) -> tuple[Any, Any]:
+    """(distance, what to sort by) for the closest rows of one project.
+
+    The vector index covers every customer: its nearest rows may all belong to someone else, so a
+    small project next to a large one would get nothing back. Small projects are therefore compared
+    in full, which is exact. Large ones use the index and keep walking it until enough of their own
+    rows are found.
+    """
+    distance = model.embedding.cosine_distance(vector)
+    rows = select(literal_column("1")).where(model.project_id == project_id).limit(_COMPARE_ALL + 1).subquery()
+    if (await session.scalar(select(func.count()).select_from(rows)) or 0) <= _COMPARE_ALL:
+        return distance, distance + 0.0  # an expression the index cannot serve
+    await session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+    await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+    return distance, distance
 
 
 async def _model_id(session: AsyncSession) -> UUID | None:
@@ -98,11 +126,11 @@ async def records(
         for ev in rows:
             _merge(found, record_item(ev), "records")
     if vector is not None and (model_id := await _model_id(session)):
-        distance = MemoryEvent.embedding.cosine_distance(vector)
+        distance, order = await _by_distance(session, MemoryEvent, project_id, vector)
         rows = await session.execute(
             select(MemoryEvent, distance)
             .where(base, MemoryEvent.embedding.is_not(None), MemoryEvent.embedding_model_id == model_id)
-            .order_by(distance)
+            .order_by(order)
             .limit(limit)
         )
         for ev, far in rows:
@@ -117,11 +145,10 @@ async def _apply_corrections(session: AsyncSession, found: dict[str, Item], *, h
     """Parts of a record that were later replaced or withdrawn must not be served as true."""
     if not found:
         return
-    parent = Fact.metadata_["memory_event_id"].astext
     rows = (
         await session.scalars(
             select(Fact).where(
-                parent.in_(list(found)), Fact.status.in_(["superseded", "rejected", "retracted", "disputed"])
+                Fact.memory_event_id.in_([UUID(i) for i in found]), Fact.status.in_(["superseded", "rejected", "retracted", "disputed"])
             )
         )
     ).all()
@@ -154,7 +181,7 @@ async def loose_knowledge(
     for model, kind in ((Fact, "fact"), (Decision, "decision")):
         condition, rank = _match(model, terms)
         stmt = select(model).where(
-            model.project_id == project_id, condition, model.metadata_["memory_event_id"].astext.is_(None)
+            model.project_id == project_id, condition, model.memory_event_id.is_(None)
         )
         if history:
             stmt = stmt.where(model.status.in_([*LIVE, "superseded"]))
@@ -265,11 +292,11 @@ async def document_passages(
         ):
             add(chunk, title, filename, version, "files", None)
     if vector is not None and (model_id := await _model_id(session)):
-        distance = Chunk.embedding.cosine_distance(vector)
+        distance, order = await _by_distance(session, Chunk, project_id, vector)
         for chunk, title, filename, version, far in await session.execute(
             base(distance)
             .where(Chunk.embedding.is_not(None), Chunk.embedding_model_id == model_id)
-            .order_by(distance)
+            .order_by(order)
             .limit(limit)
         ):
             add(chunk, title, filename, version, "files_by_meaning", 1.0 - float(far))

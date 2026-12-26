@@ -170,7 +170,7 @@ async def read_record(
     parts = (
         await session.scalars(
             select(Fact).where(
-                Fact.metadata_["memory_event_id"].astext == str(row.id),
+                Fact.memory_event_id == row.id,
                 Fact.status.in_(["superseded", "rejected", "retracted", "disputed"]),
             )
         )

@@ -211,7 +211,7 @@ async def hybrid_search(
         ranked, match, counts, links = await rank(
             session, project_id=project_id, query=query, plan=plan, filters=filters, timings=timings
         )
-        if channel == "mcp":
+        if channel == "mcp" or output_mode == "agent":  # "agent" lets a person see what an agent gets
             reply = agent_reply(query, ranked, match, max_tokens)
             tokens = count_tokens(json.dumps(reply, ensure_ascii=False))
         else:
@@ -265,4 +265,5 @@ async def hybrid_search(
             }
         elif channel != "mcp":
             reply["latency_ms"] = total_ms
+            reply["tokens"] = tokens
         return reply

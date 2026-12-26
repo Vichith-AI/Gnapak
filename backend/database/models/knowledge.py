@@ -89,6 +89,10 @@ class Fact(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         PG_UUID(as_uuid=True), ForeignKey("facts.id", ondelete="SET NULL"), nullable=True
     )
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False, default=dict)
+    # The saved record this was read out of, if any
+    memory_event_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), Computed("(metadata ->> 'memory_event_id')::uuid", persisted=True), nullable=True, index=True
+    )
     search_tsv: Mapped[Any] = mapped_column(
         TSVECTOR,
         Computed("to_tsvector('english', topic || ' ' || statement)", persisted=True),
@@ -97,7 +101,7 @@ class Fact(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
 
     __table_args__ = (
-        Index("ix_facts_search_tsv", "search_tsv", postgresql_using="gin"),
+        Index("ix_facts_project_words", "project_id", "search_tsv", postgresql_using="gin"),
         Index("ix_facts_ws_proj_status", "workspace_id", "project_id", "status"),
         Index("ix_facts_temporal", "project_id", "valid_from", "valid_to"),
     )
@@ -138,6 +142,10 @@ class Decision(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         PG_UUID(as_uuid=True), ForeignKey("decisions.id", ondelete="SET NULL"), nullable=True
     )
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False, default=dict)
+    # The saved record this was read out of, if any
+    memory_event_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), Computed("(metadata ->> 'memory_event_id')::uuid", persisted=True), nullable=True, index=True
+    )
     search_tsv: Mapped[Any] = mapped_column(
         TSVECTOR,
         Computed("setweight(to_tsvector('english', title), 'A') || setweight(to_tsvector('english', summary || ' ' || rationale), 'B')", persisted=True),
@@ -146,7 +154,7 @@ class Decision(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
 
     __table_args__ = (
-        Index("ix_decisions_search_tsv", "search_tsv", postgresql_using="gin"),
+        Index("ix_decisions_project_words", "project_id", "search_tsv", postgresql_using="gin"),
         Index("ix_decisions_ws_proj_status", "workspace_id", "project_id", "status"),
     )
 

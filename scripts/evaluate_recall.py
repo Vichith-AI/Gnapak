@@ -97,6 +97,7 @@ async def ask(workspace_id, project_id, principal, ids: dict[str, str], question
         rows.append({
             "q": item["q"], "split": item["split"], "rank": rank, "first": keys[0] if keys else None,
             "answered": rank == 1 and any(p in first for p in phrases),
+            "stages": debug.get("stage_latencies_ms", {}),
             "tokens": count_tokens(json.dumps(data, ensure_ascii=False, default=str)),
             "ms": elapsed, "match": data.get("match"),
         })
@@ -118,6 +119,10 @@ async def ask(workspace_id, project_id, principal, ids: dict[str, str], question
     answerable = [r for r in rows if r["split"] != "none"]
     unanswerable = [r for r in rows if r["split"] == "none"]
     tokens = sorted(r["tokens"] for r in rows)
+    if verbose:
+        for name in rows[0]["stages"]:
+            values = sorted(r["stages"][name] for r in rows)
+            print(f"  stage {name:<22} median {values[len(values) // 2]:7.0f} ms, slowest {values[-1]:7.0f} ms")
     return {
         "all": summary(answerable),
         "tuning_half": summary([r for r in answerable if r["split"] == "tune"]),

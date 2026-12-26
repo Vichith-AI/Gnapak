@@ -144,8 +144,11 @@ class MemoryEvent(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
 
     __table_args__ = (
         UniqueConstraint("project_id", "idempotency_key", name="uq_memory_events_idempotency"),
-        Index("ix_memory_events_search_tsv", "search_tsv", postgresql_using="gin"),
+        Index("ix_memory_events_project_words", "project_id", "search_tsv", postgresql_using="gin"),
         Index("ix_memory_events_ws_proj_status", "workspace_id", "project_id", "validation_status"),
+        Index("ix_memory_events_project_operation", "project_id", "operation"),
+        Index("ix_memory_events_project_id", "project_id", "id"),
+        Index("ix_memory_events_project_created", "project_id", "created_at"),
     )
 
 

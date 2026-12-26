@@ -131,11 +131,13 @@ async def project_brief(
         )
     ).all()
     brief["decisions"] = []
+    used = spent()
     for d in decisions:
-        if spent() > max_tokens * 0.68:
+        line = f"{str(d.memory_event_id or d.id)[:8]} {d.valid_from.date().isoformat()} {_clean_title(d)}"
+        used += count_tokens(line) + 4
+        if used > max_tokens * 0.7:
             break
-        ref = (d.metadata_ or {}).get("memory_event_id") or str(d.id)
-        brief["decisions"].append(f"{ref[:8]} {d.valid_from.date().isoformat()} {_clean_title(d)}")
+        brief["decisions"].append(line)
 
     troubles = (
         await session.scalars(
@@ -157,9 +159,11 @@ async def project_brief(
         )
     ).all()
     brief["also_saved"] = []
+    used = spent()
     for e in outline:
         line = f"{str(e.id)[:8]} {parse_record(e.content, e.memory_type, e.title).title}"
-        if spent() + count_tokens(line) > max_tokens * 0.93:
+        used += count_tokens(line) + 4
+        if used > max_tokens * 0.93:
             break
         brief["also_saved"].append(line)
     files = await session.scalar(

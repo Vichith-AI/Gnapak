@@ -618,7 +618,7 @@ async def _derived(session: AsyncSession, event_id: UUID) -> list[Fact | Decisio
     rows: list[Fact | Decision] = []
     for model in (Fact, Decision):
         rows += (
-            await session.scalars(select(model).where(model.metadata_["memory_event_id"].astext == str(event_id)))
+            await session.scalars(select(model).where(model.memory_event_id == event_id))
         ).all()
     return rows
 

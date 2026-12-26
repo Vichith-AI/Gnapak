@@ -67,6 +67,8 @@ _FAINT = set(
 )
 _WORDS = re.compile(r"[^\W_][\w.\-/@+#]*", re.UNICODE)
 SYNONYM = 0.7
+_SAMPLE = 1000  # records read to estimate how common a word is
+_ENOUGH = 20  # hits in the sample that make the estimate good
 _NEVER_SEEN = 0.8  # an unknown word lowers confidence, but people also just phrase things differently
 
 
@@ -76,6 +78,7 @@ class Term:
     lexemes: dict[str, float]  # lexeme -> how well it stands for the word
     weight: float = 1.0
     seen: bool = True
+    found_in: dict[str, int] = field(default_factory=dict)  # lexeme -> records holding it, about
 
 
 @dataclass(slots=True)
@@ -129,6 +132,48 @@ def tsquery(lexeme: str) -> Any:
     return literal(quoted, Text).op("::")(text("tsquery"))
 
 
+async def _frequencies(
+    session: AsyncSession, project_id: UUID, lexemes: list[str]
+) -> tuple[dict[str, int], int]:
+    """How many records hold each word, and how many records there are.
+
+    Rare words are counted exactly. Common ones are estimated from a sample (ids are random, so
+    the lowest ids are one), which keeps this quick however much has been saved.
+    """
+    frequency = dict.fromkeys(lexemes, 0)
+    total = 0
+    for model in (MemoryEvent, Chunk):
+        size = await session.scalar(select(func.count()).select_from(model).where(model.project_id == project_id)) or 0
+        total += size
+        if not size:
+            continue
+        sample = (
+            select(model.search_tsv.label("tsv")).where(model.project_id == project_id).order_by(model.id)
+            .limit(_SAMPLE).subquery()
+        )
+        seen = (await session.execute(
+            select(*[func.count().filter(sample.c.tsv.op("@@")(tsquery(x))) for x in lexemes])
+        )).one()
+        exact: list[str] = []
+        for lexeme, hits in zip(lexemes, seen, strict=True):
+            if size <= _SAMPLE or hits >= _ENOUGH:
+                frequency[lexeme] += round(hits * max(1.0, size / _SAMPLE))
+            else:
+                exact.append(lexeme)
+        if exact:
+            counts = [
+                select(func.count()).select_from(
+                    select(literal(1))
+                    .where(model.project_id == project_id, model.search_tsv.op("@@")(tsquery(x)))
+                    .limit(2000).subquery()
+                ).scalar_subquery()
+                for x in exact
+            ]
+            for lexeme, hits in zip(exact, (await session.execute(select(*counts))).one(), strict=True):
+                frequency[lexeme] += hits
+    return frequency, max(total, 12)
+
+
 async def query_terms(session: AsyncSession, *, project_id: UUID, query: str) -> list[Term]:
     """The words worth searching for, weighted by how rare they are in this project."""
     words: list[str] = []
@@ -160,29 +205,11 @@ async def query_terms(session: AsyncSession, *, project_id: UUID, query: str) ->
     if not terms:
         return []
 
-    # How many records hold each word. Counting stops at 2,000: beyond that it is simply common.
-    def count(model: Any, lexeme: str) -> Any:
-        hits = (
-            select(literal(1))
-            .where(model.project_id == project_id, model.search_tsv.op("@@")(tsquery(lexeme)))
-            .limit(2000)
-            .subquery()
-        )
-        return select(func.count()).select_from(hits).scalar_subquery()
-
-    wanted = sorted({lexeme for t in terms for lexeme in t.lexemes})
-    counts = (
-        await session.execute(select(*[count(MemoryEvent, x) + count(Chunk, x) for x in wanted]))
-    ).one()
-    frequency = dict(zip(wanted, counts, strict=True))
-    records = await session.scalar(
-        select(func.count()).select_from(MemoryEvent).where(MemoryEvent.project_id == project_id)
-    )
-    chunks = await session.scalar(select(func.count()).select_from(Chunk).where(Chunk.project_id == project_id))
-    total = max((records or 0) + (chunks or 0), 12)
+    frequency, total = await _frequencies(session, project_id, sorted({x for t in terms for x in t.lexemes}))
     for term in terms:
         found = {x: frequency[x] for x in term.lexemes if frequency[x]}
         term.seen = bool(found)
+        term.found_in = found
         whole = next(x for x, factor in term.lexemes.items() if factor == 1.0)
         df = found.get(whole) or (min(found.values()) if found else 0)
         rarity = math.log(1 + (total - min(df, total) + 0.5) / (df + 0.5))
