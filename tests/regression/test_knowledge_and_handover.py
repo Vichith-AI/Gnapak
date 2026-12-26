@@ -91,6 +91,12 @@ async def test_decisions_keep_their_title_date_and_reason(api_client: AsyncClien
     assert rows[0]["title"].rstrip("… .").split()[-1] in text.replace(",", "").split()  # no cut words
 
 
+def test_titles_carry_no_markdown():
+    assert parse_record("Every boat carries **twelve** life jackets, see `rules`.").title == (
+        "Every boat carries twelve life jackets, see rules"
+    )
+
+
 def test_only_real_contradictions_are_flagged():
     for old, new in (
         ("The booking service stores data in PostgreSQL.", "The booking service stores data in MySQL."),
@@ -142,6 +148,53 @@ async def test_a_correction_by_an_agent_waits_for_review(api_client: AsyncClient
         assert fixed.status_code == 200
     queue = (await api_client.get(f"/v1/review?project_id={env.alpha}", headers=env.h)).json()["data"]
     assert [(i["content"], i["status"]) for i in queue["items"]] == [("The night ferry leaves at 23:30.", "pending")]
+
+
+@pytest.mark.asyncio
+async def test_a_title_someone_wrote_survives_a_correction(api_client: AsyncClient):
+    env = await Env(api_client).setup()
+
+    async def correct(record_id: str, text: str, **more) -> tuple[str, str]:
+        body = {"operation": "supersede", "replacement_content": text, **more}
+        fixed = await api_client.patch(f"/v1/memory/{record_id}", headers=env.h, json=body)
+        new = fixed.json()["data"]["replacement_id"]
+        record = (await api_client.get(f"/v1/records/{new}", headers=env.h)).json()["data"]
+        assert record["content"] == text
+        return record["title"], new
+
+    saved = await api_client.post("/v1/memory", headers=env.h, json={
+        "project_id": env.alpha, "title": "Who can cancel a tour", "content": "Only the captain can cancel a tour.",
+    })
+    title, newer = await correct(saved.json()["data"]["memory_event_id"], "Captains and the office can cancel a tour.")
+    assert title == "Who can cancel a tour"
+    title, _ = await correct(newer, "Nobody can cancel a tour.", title="Cancelling a tour")
+    assert title == "Cancelling a tour"
+
+    # A title that was only read out of the old text goes with it
+    plain = (await env.remember("The night ferry leaves at 22:00.")).json()["data"]["memory_event_id"]
+    assert (await correct(plain, "The night ferry leaves at 23:30."))[0] == "The night ferry leaves at 23:30"
+
+
+@pytest.mark.asyncio
+async def test_the_python_client_covers_the_daily_work(api_client: AsyncClient, monkeypatch):
+    monkeypatch.syspath_prepend("sdk/python")
+    from context_engine.client import ContextClient
+
+    env = await Env(api_client).setup()
+    client = ContextClient.__new__(ContextClient)
+    client._client = api_client
+    api_client.headers.update(env.h)
+    saved = await client.record_memory(project_id=env.alpha, content=HOSTING, title="Hosting")
+    answer = await client.ask(project_id=env.alpha, query="Where is Harbour hosted?")
+    assert answer["results"][0]["title"] == "Hosting" and answer["match"] == "strong"
+    task = await client.create_task(env.alpha, "Move the server", steps=["Copy", "Switch"], scope="Only the server")
+    await client.update_task(task["id"], step_updates=[{"id": 1, "status": "done"}])
+    assert (await client.get_task(task["id"]))["steps_done"] == 1
+    assert [t["id"] for t in await client.list_tasks(env.alpha)] == [task["id"]]
+    assert (await client.get_brief(env.alpha))["active_tasks"][0]["title"] == "Move the server"
+    done = await client.review([saved["memory_event_id"]], "approve")
+    assert done["done"] and not done["failed"]
+    assert (await client.list_records(env.alpha, status="approved"))["total"] == 1
 
 
 @pytest.mark.asyncio

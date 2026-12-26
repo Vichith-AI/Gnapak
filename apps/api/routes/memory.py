@@ -39,6 +39,7 @@ class RecordMemoryRequest(BaseModel):
 class UpdateMemoryRequest(BaseModel):
     operation: str = Field(pattern="^(approve|verify|reject|supersede|retract)$")
     replacement_content: str | None = None
+    title: str | None = Field(default=None, max_length=300)
     reason: str = ""
     evidence: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -232,6 +233,7 @@ async def patch_memory(
             memory_id=memory_id,
             operation=payload.operation,
             replacement_content=payload.replacement_content,
+            title=payload.title,
             reason=payload.reason,
             evidence=payload.evidence,
         )

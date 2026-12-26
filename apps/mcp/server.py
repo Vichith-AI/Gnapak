@@ -519,13 +519,14 @@ def create_mcp_server() -> MCPServer:
         memory_id: str,
         operation: str,
         replacement_content: str | None = None,
+        title: str | None = None,
         reason: str = "",
         evidence: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         async with _record(memory_id) as owner:
             return await svc_update_memory(
                 **owner, memory_id=memory_id, operation=operation, replacement_content=replacement_content,
-                reason=reason, evidence=evidence,
+                title=title, reason=reason, evidence=evidence,
             )
 
     @tool(

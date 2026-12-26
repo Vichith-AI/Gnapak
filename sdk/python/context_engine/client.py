@@ -105,6 +105,18 @@ class ContextClient:
             raw=data,
         )
 
+    async def ask(self, *, project_id: str, query: str, max_tokens: int = 1500) -> dict[str, Any]:
+        """The short answer an agent gets: the best records, whole, and how well they match."""
+        return await self._request(
+            "POST",
+            "/v1/search",
+            json={"project_id": project_id, "query": query, "max_tokens": max_tokens, "output_mode": "agent"},
+        )
+
+    async def get_brief(self, project_id: str, *, max_tokens: int = 1500) -> dict[str, Any]:
+        """What a newcomer needs first: work in progress, latest decisions, rules and problems."""
+        return await self._request("GET", f"/v1/projects/{project_id}/brief", params={"max_tokens": max_tokens})
+
     async def get_project_context(self, project_id: str, *, refresh: bool = False) -> dict[str, Any]:
         return await self._request("GET", f"/v1/projects/{project_id}/snapshot", params={"refresh": refresh})
 
@@ -137,6 +149,8 @@ class ContextClient:
         project_id: str,
         content: str,
         memory_type: str = "semantic",
+        title: str | None = None,
+        task_id: str | None = None,
         session_id: str | None = None,
         evidence: list[dict[str, Any]] | None = None,
         metadata: dict[str, Any] | None = None,
@@ -151,6 +165,8 @@ class ContextClient:
                 "project_id": project_id,
                 "session_id": session_id,
                 "memory_type": memory_type,
+                "title": title,
+                "task_id": task_id,
                 "content": content,
                 "evidence": evidence or [],
                 "metadata": metadata or {},
@@ -163,6 +179,7 @@ class ContextClient:
         *,
         operation: str,
         replacement_content: str | None = None,
+        title: str | None = None,
         reason: str = "",
     ) -> dict[str, Any]:
         return await self._request(
@@ -171,9 +188,44 @@ class ContextClient:
             json={
                 "operation": operation,
                 "replacement_content": replacement_content,
+                "title": title,
                 "reason": reason,
             },
         )
+
+    async def list_records(self, project_id: str, *, query: str | None = None, **filters: Any) -> dict[str, Any]:
+        """filters: kind, status (live, approved, review, retired), sort, limit, offset."""
+        params = {"project_id": project_id, **({"q": query} if query else {}), **filters}
+        return await self._request("GET", "/v1/records", params=params)
+
+    async def get_record(self, record_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/v1/records/{record_id}")
+
+    async def review_queue(self, project_id: str, **filters: Any) -> dict[str, Any]:
+        """filters: kind, author, flagged, limit, offset."""
+        return await self._request("GET", "/v1/review", params={"project_id": project_id, **filters})
+
+    async def review(self, ids: list[str], operation: str, *, reason: str = "") -> dict[str, Any]:
+        """Approve or reject many records at once. Needs an admin key."""
+        return await self._request(
+            "POST", "/v1/review", json={"ids": ids, "operation": operation, "reason": reason}
+        )
+
+    async def list_tasks(self, project_id: str, *, status: str | None = "open") -> list[dict[str, Any]]:
+        params = {"project_id": project_id, **({"status": status} if status else {})}
+        return await self._request("GET", "/v1/tasks", params=params)
+
+    async def create_task(self, project_id: str, title: str, **fields: Any) -> dict[str, Any]:
+        """fields: goal, scope, steps, refs."""
+        return await self._request("POST", "/v1/tasks", json={"project_id": project_id, "title": title, **fields})
+
+    async def get_task(self, task_id: str) -> dict[str, Any]:
+        """Everything needed to take the task over."""
+        return await self._request("GET", f"/v1/tasks/{task_id}")
+
+    async def update_task(self, task_id: str, **changes: Any) -> dict[str, Any]:
+        """changes: status, step_updates, add_steps, note, kind, resolve_blockers, refs."""
+        return await self._request("PATCH", f"/v1/tasks/{task_id}", json=changes)
 
     async def get_sessions(
         self, project_id: str, *, session_id: str | None = None, limit: int = 10

@@ -41,8 +41,8 @@ class ParsedRecord:
 
 
 def shorten(text: str, limit: int = TITLE_LIMIT) -> str:
-    """Cut at a clause or a word, never inside one."""
-    text = " ".join(text.split()).rstrip(" .;:,")
+    """A title: no Markdown, cut at a clause or a word, never inside one."""
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", " ".join(text.split())).replace("`", "").rstrip(" .;:,")
     if len(text) <= limit:
         return text
     head = text[:limit]

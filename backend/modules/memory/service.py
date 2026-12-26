@@ -664,6 +664,7 @@ async def update_or_supersede_memory(
     memory_id: UUID | str,
     operation: str,  # approve | verify | reject | supersede | retract
     replacement_content: str | None = None,
+    title: str | None = None,
     reason: str = "",
     evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -706,11 +707,14 @@ async def update_or_supersede_memory(
             raise ValidationError("replacement_content is required: write the full corrected text")
         kind = event.memory_type if event else "decision" if isinstance(row, Decision) else "semantic"
         fragment = not whole
-        vector = await embed_record(parse_record(text, kind).title, text)
+        title = (title or "").strip() or None
+        if title is None and whole and event and event.title != parse_record(event.content, event.memory_type).title:
+            title = event.title  # someone wrote this title, so it outlives the old text
+        vector = await embed_record(parse_record(text, kind, title).title, text)
         new_event, _, facts, decisions = await _save_event(
             session, workspace_id=workspace_id, project_id=row.project_id, principal=principal,
             memory_type="semantic" if fragment and isinstance(row, Fact) else kind,
-            content=text, title=None, reviewed=principal.can_review, operation="supersede", vector=vector,
+            content=text, title=title, reviewed=principal.can_review, operation="supersede", vector=vector,
             evidence=evidence or [], episode_id=event.episode_id if event else None,
             task_id=event.task_id if event else None,
             metadata={"supersedes_id": str(row.id), "reason": reason},
