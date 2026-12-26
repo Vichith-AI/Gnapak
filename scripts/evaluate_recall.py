@@ -74,9 +74,10 @@ async def evaluate(corpus: list[dict], questions: list[dict], max_tokens: int, v
         async with tenant_session(workspace_id) as session:
             data = await hybrid_search(
                 session, workspace_id=workspace_id, project_id=project_id, principal=principal,
-                query=item["q"], temporal_mode="current", max_tokens=max_tokens, channel="mcp",
+                query=item["q"], temporal_mode="current", max_tokens=max_tokens, channel="mcp", include_debug=verbose,
             )
         elapsed = (time.perf_counter() - started) * 1000
+        debug = data.pop("debug", {})
         keys: list[str] = []
         texts: dict[str, str] = {}
         for record_id, text in served_items(data):
@@ -93,8 +94,11 @@ async def evaluate(corpus: list[dict], questions: list[dict], max_tokens: int, v
             "tokens": count_tokens(json.dumps(data, ensure_ascii=False, default=str)),
             "ms": elapsed, "match": data.get("match"),
         })
-        if verbose and rank != 1:
-            print(f"  rank={rank} first={keys[0] if keys else None!r} match={data.get('match')} :: {item['q']}")
+        # The held-out half is never shown, so nobody tunes against it
+        if verbose and rank != 1 and item["split"] != "held":
+            top = [(by_prefix.get(t["id"][:8], t["title"][:20]), t["score"], t["coverage"])
+                   for t in debug.get("top", [])[:3]]
+            print(f"  [{item['split']}] rank={rank} match={data.get('match')} {top} :: {item['q']}")
 
     def summary(part: list[dict]) -> dict:
         n = max(len(part), 1)

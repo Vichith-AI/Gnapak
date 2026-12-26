@@ -1,68 +1,39 @@
+"""Search a project: collect candidates, rank them against the question, fit the reply to its budget."""
+
+import asyncio
+import json
 import time
-from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.exceptions import ValidationError
+from backend.core.logging import get_logger
 from backend.core.telemetry import traced_span
-from backend.database.models import RetrievalLog, UsageRecord
-from backend.modules.retrieval.assembler import assemble_context
-from backend.modules.retrieval.channels import (
-    RetrievedCandidate,
-    retrieve_dense_chunks,
-    retrieve_episodic_memories,
-    retrieve_graph_context,
-    retrieve_project_snapshot,
-    retrieve_sparse_chunks,
-    retrieve_temporal_knowledge,
-)
+from backend.database.models import KnowledgeEvidence, MemoryEvent, RetrievalLog, UsageRecord
+from backend.modules.ingestion.chunker import count_tokens
+from backend.modules.memory.records import contradicts
+from backend.modules.retrieval import channels
+from backend.modules.retrieval.assembler import agent_reply, grouped_reply, passages
 from backend.modules.retrieval.planner import QueryPlan, build_query_plan
+from backend.modules.retrieval.ranking import Item, lexemes_of, match_strength, query_terms, score_items
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
 from backend.providers.embeddings.service import get_embedding_provider
 from backend.providers.reranking.service import RerankCandidate, get_reranker_provider
 
-DEFAULT_CHANNEL_WEIGHTS: dict[str, float] = {
-    "dense": 1.0,
-    "sparse": 1.0,
-    "temporal": 1.15,
-    "graph": 0.9,
-    "episodic": 0.95,
-    "snapshot": 0.85,
-}
+logger = get_logger(__name__)
 
-
-def reciprocal_rank_fusion(
-    channel_lists: list[list[RetrievedCandidate]],
-    *,
-    k: int = 60,
-    weights: dict[str, float] | None = None,
-) -> list[tuple[RetrievedCandidate, float]]:
-    """Fuse multi-channel candidate rankings via Reciprocal Rank Fusion (RRF)."""
-    w_map = weights or DEFAULT_CHANNEL_WEIGHTS
-    scores: dict[str, float] = {}
-    best_cand: dict[str, RetrievedCandidate] = {}
-
-    for c_list in channel_lists:
-        for cand in c_list:
-            w = w_map.get(cand.channel, 1.0)
-            rrf_inc = w / (k + cand.channel_rank)
-            scores[cand.candidate_id] = scores.get(cand.candidate_id, 0.0) + rrf_inc
-            if cand.candidate_id not in best_cand:
-                best_cand[cand.candidate_id] = cand
-
-    fused = [(best_cand[cid], score) for cid, score in scores.items()]
-    fused.sort(key=lambda pair: pair[1], reverse=True)
-    return fused
-
-
-ALL_CHANNELS = {"dense", "sparse", "temporal", "graph", "episodic", "snapshot"}
+TEMPORAL_MODES = {"current", "current_with_history", "historical"}
+CHANNELS = {"records", "facts", "files", "sessions", "tasks", "links"}
+_SCORED = 60  # candidates read closely
+_EMBED_TIMEOUT = 8.0
 
 
 def _validate_filters(filters: dict[str, Any] | None) -> dict[str, Any]:
     filters = dict(filters or {})
-    for key in ("document_ids", "chunk_levels", "channels"):
+    for key in ("document_ids", "chunk_levels", "channels", "types"):
         value = filters.get(key)
         if value is not None and not isinstance(value, list):
             raise ValidationError(f"filters.{key} must be a list")
@@ -71,9 +42,142 @@ def _validate_filters(filters: dict[str, Any] | None) -> dict[str, Any]:
             filters["document_ids"] = [UUID(str(d)) for d in filters["document_ids"]]
     except ValueError as exc:
         raise ValidationError("filters.document_ids must contain valid UUIDs") from exc
-    if unknown := set(map(str, filters.get("channels") or [])) - ALL_CHANNELS:
-        raise ValidationError(f"Unknown retrieval channels: {', '.join(sorted(unknown))}")
+    if unknown := set(map(str, filters.get("channels") or [])) - CHANNELS:
+        raise ValidationError(
+            f"Unknown channels: {', '.join(sorted(unknown))}. Use any of: {', '.join(sorted(CHANNELS))}"
+        )
     return filters
+
+
+async def _query_vector(query: str) -> tuple[list[float] | None, bool]:
+    """(vector, carries meaning). The offline fallback only compares spelling, so it is not used here."""
+    provider = get_embedding_provider()
+    if provider.provider_name == "hash_fallback":
+        return None, False
+    try:
+        return await asyncio.wait_for(provider.embed_query(query), _EMBED_TIMEOUT), True
+    except Exception as exc:  # noqa: BLE001 - search by words must survive an embedding outage
+        logger.warning("Query embedding failed; searching by words only", error=str(exc)[:200])
+        return None, False
+
+
+async def _rerank(query: str, ranked: list[Item]) -> list[Item]:
+    """A trained reranker, when one is set, reorders the top of the list."""
+    reranker = get_reranker_provider()
+    head = ranked[:20]
+    if reranker.provider_name == "lexical_fallback" or len(head) < 2:
+        return ranked
+    try:
+        scored = await reranker.rerank(
+            query,
+            [RerankCandidate(id=i.id, text=f"{i.title}\n{passages(i, 300)}", initial_score=i.score) for i in head],
+            top_k=len(head),
+        )
+    except Exception as exc:  # noqa: BLE001 - keep the first ranking if the reranker is down
+        logger.warning("Reranker failed; keeping the first ranking", error=str(exc)[:200])
+        return ranked
+    values = {r.id: r.score for r in scored}
+    if not values:
+        return ranked
+    low, high = min(values.values()), max(values.values())
+    best = max(i.score for i in head)
+    for item in head:
+        relative = (values.get(item.id, low) - low) / ((high - low) or 1.0)
+        item.score = 0.35 * item.score + 0.65 * relative * best
+    return sorted(ranked, key=lambda i: i.score, reverse=True)
+
+
+async def _warn_about_disputes(session: AsyncSession, items: list[Item]) -> None:
+    """Attach stale reports, and wording that still looks like a contradiction today."""
+    ids = {UUID(i.id): i for i in items if i.extra.get("record_type") in {"memory_event", "fact", "decision"}}
+    if not ids:
+        return
+    rows = await session.execute(
+        select(KnowledgeEvidence, MemoryEvent.operation, MemoryEvent.validation_status)
+        .outerjoin(MemoryEvent, MemoryEvent.id == KnowledgeEvidence.memory_event_id)
+        .where(KnowledgeEvidence.knowledge_id.in_(list(ids)), KnowledgeEvidence.stance == "contradicting")
+        .order_by(KnowledgeEvidence.created_at.desc())
+        .limit(60)
+    )
+    for ev, operation, state in rows:
+        item = ids[ev.knowledge_id]
+        if state in {"rejected", "superseded"}:
+            continue
+        if operation == "stale_report":
+            message = f"Reported as out of date: {ev.excerpt[:220]}"
+        elif any(contradicts(p, ev.excerpt) for p in item.passages):
+            message = f"Another record says: {ev.excerpt[:220]}"
+        else:
+            continue
+        warnings = item.extra.setdefault("warnings", [])
+        if message not in warnings and len(warnings) < 2:
+            warnings.append(message)
+
+
+async def rank(
+    session: AsyncSession, *, project_id: UUID, query: str, plan: QueryPlan, filters: dict[str, Any],
+    timings: dict[str, float],
+) -> tuple[list[Item], str, dict[str, int], list[dict[str, Any]]]:
+    clock = time.perf_counter()
+
+    def lap(name: str) -> None:
+        nonlocal clock
+        now = time.perf_counter()
+        timings[name] = round((now - clock) * 1000, 2)
+        clock = now
+
+    terms = await query_terms(session, project_id=project_id, query=query)
+    lap("query_words")
+    vector, by_meaning = await _query_vector(query)
+    lap("query_embedding")
+
+    wanted = set(filters.get("channels") or CHANNELS)
+    if filters.get("document_ids") or filters.get("chunk_levels"):
+        wanted &= {"files"}
+    history = plan.temporal_mode != "current"
+    found: list[Item] = []
+    if "records" in wanted:
+        found += await channels.records(session, project_id, terms, vector, history=history)
+    lap("records")
+    if "facts" in wanted:
+        found += await channels.loose_knowledge(session, project_id, terms, history=history)
+    lap("facts")
+    if "files" in wanted:
+        found += await channels.document_passages(session, project_id, terms, vector, filters=filters)
+    lap("files")
+    if "sessions" in wanted:
+        found += await channels.sessions(session, project_id, terms)
+    if "tasks" in wanted:
+        found += await channels.tasks(session, project_id, terms)
+    lap("sessions_and_tasks")
+    links = await channels.links(session, project_id, [t.word for t in terms]) if "links" in wanted else []
+    lap("links")
+    if kinds := set(map(str, filters.get("types") or [])):
+        found = [i for i in found if i.kind in kinds]
+    counts: dict[str, int] = {"links": len(links)}
+    for item in found:
+        for name in item.channels:
+            counts[name] = counts.get(name, 0) + 1
+
+    # Read candidates closely, a sentence at a time
+    texts: list[str] = []
+    for item in found:
+        item.passages = item.passages[:40]
+        texts += [item.title, *item.passages]
+    words = await lexemes_of(session, texts)
+    titles, bodies, at = [], [], 0
+    for item in found:
+        titles.append(words[at])
+        bodies.append(words[at + 1 : at + 1 + len(item.passages)])
+        at += 1 + len(item.passages)
+    ranked = score_items(found, terms, titles, bodies, query, wants_decision=plan.intent == "decision_lookup")
+    if history:
+        ranked = [i for i in ranked if plan.temporal_mode != "historical" or i.retired] or ranked
+    match = match_strength(ranked, terms, by_meaning=by_meaning)
+    ranked = await _rerank(query, ranked[:_SCORED])
+    lap("ranking")
+    await _warn_about_disputes(session, ranked[:8])
+    return ranked, match, counts, links
 
 
 async def hybrid_search(
@@ -92,125 +196,49 @@ async def hybrid_search(
     request_id: str = "unknown",
     include_debug: bool = False,
 ) -> dict[str, Any]:
-    """Execute full hybrid retrieval pipeline with parallel channels, RRF, reranking, and assembly."""
-    t_start = time.perf_counter()
+    """Answer a question from a project. channel="mcp" gives the short reply made for agents."""
+    started = time.perf_counter()
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
-
+    if not query.strip():
+        raise ValidationError("query is empty. Ask a plain question, for example: Where is the app hosted?")
+    if temporal_mode and temporal_mode not in TEMPORAL_MODES:
+        raise ValidationError(f"temporal_mode must be one of: {', '.join(sorted(TEMPORAL_MODES))}")
     filters = _validate_filters(filters)
-    stage_latencies_ms: dict[str, float] = {}
+    plan = build_query_plan(query, temporal_mode_override=temporal_mode)
+    timings: dict[str, float] = {}
 
     with traced_span("retrieval.request", {"project_id": project_id, "channel": channel}):
-        # 1. Query planning
-        t0 = time.perf_counter()
-        plan: QueryPlan = build_query_plan(
-            query,
-            temporal_mode_override=temporal_mode,
-            channels_override=(filters or {}).get("channels"),
+        ranked, match, counts, links = await rank(
+            session, project_id=project_id, query=query, plan=plan, filters=filters, timings=timings
         )
-        stage_latencies_ms["planning"] = round((time.perf_counter() - t0) * 1000, 2)
-
-        # 2. Query embedding (for dense channel)
-        query_vec: list[float] | None = None
-        if "dense" in plan.retrieval_channels:
-            t_emb = time.perf_counter()
-            query_vec = await get_embedding_provider().embed_query(query)
-            stage_latencies_ms["query_embedding"] = round((time.perf_counter() - t_emb) * 1000, 2)
-
-        # 3. Channel execution on the caller's session. One request holds exactly one
-        # pooled connection; opening more while holding it deadlocks the pool under load.
-        scope: dict[str, Any] = {"workspace_id": workspace_id, "project_id": project_id}
-        channels: list[tuple[str, Callable[[], Awaitable[list[RetrievedCandidate]]]]] = [
-            ("dense", lambda: retrieve_dense_chunks(
-                session, **scope, query_vector=query_vec, limit=20, filters=filters)),
-            ("sparse", lambda: retrieve_sparse_chunks(
-                session, **scope, query=query, topics=plan.topics, limit=20, filters=filters)),
-            ("temporal", lambda: retrieve_temporal_knowledge(
-                session, **scope, topics=plan.topics, temporal_mode=plan.temporal_mode, limit=15)),
-            ("graph", lambda: retrieve_graph_context(
-                session, **scope, topics=plan.topics, depth=2, limit=15)),
-            ("episodic", lambda: retrieve_episodic_memories(
-                session, **scope, topics=plan.topics, limit=10)),
-            ("snapshot", lambda: retrieve_project_snapshot(session, **scope)),
-        ]
-        channel_results: list[list[RetrievedCandidate]] = []
-        for name, run in channels:
-            if name not in plan.retrieval_channels or (name == "dense" and query_vec is None):
-                channel_results.append([])
-                continue
-            t_c = time.perf_counter()
-            channel_results.append(await run())
-            stage_latencies_ms[name] = round((time.perf_counter() - t_c) * 1000, 2)
-
-        candidate_counts = {
-            name: len(res)
-            for name, res in zip(
-                ["dense", "sparse", "temporal", "graph", "episodic", "snapshot"],
-                channel_results,
-                strict=True,
+        if channel == "mcp":
+            reply = agent_reply(query, ranked, match, max_tokens)
+            tokens = count_tokens(json.dumps(reply, ensure_ascii=False))
+        else:
+            reply = grouped_reply(
+                query, ranked, match, max_tokens, links=links, include_sources=include_sources,
+                output_mode=output_mode,
             )
-        }
+            reply |= {"intent": plan.intent, "temporal_mode": plan.temporal_mode}
+            tokens = reply["tokens_used"]
+        total_ms = round((time.perf_counter() - started) * 1000, 2)
 
-        # 4. RRF Fusion
-        t_fus = time.perf_counter()
-        with traced_span("retrieval.fusion"):
-            fused = reciprocal_rank_fusion(list(channel_results), k=60)
-        stage_latencies_ms["fusion"] = round((time.perf_counter() - t_fus) * 1000, 2)
-
-        # 5. Reranking
-        t_rr = time.perf_counter()
-        reranked_pairs: list[tuple[RetrievedCandidate, float]] = []
-        if fused:
-            with traced_span("retrieval.rerank", {"candidates": min(len(fused), 30)}):
-                top_for_rerank = fused[:30]
-                cand_map = {c.candidate_id: c for c, _ in top_for_rerank}
-                rerank_inputs = [
-                    RerankCandidate(
-                        id=c.candidate_id,
-                        text=f"{c.metadata.get('filename', '')}\n{c.text}".lstrip(),
-                        initial_score=rrf_score,
-                    )
-                    for c, rrf_score in top_for_rerank
-                ]
-                reranker = get_reranker_provider()
-                rerank_out = await reranker.rerank(query, rerank_inputs, top_k=25)
-                reranked_pairs = [
-                    (cand_map[r.id], r.score) for r in rerank_out if r.id in cand_map
-                ]
-        stage_latencies_ms["rerank"] = round((time.perf_counter() - t_rr) * 1000, 2)
-
-        # 6. Context Assembly
-        t_asm = time.perf_counter()
-        assembled = assemble_context(
-            query=query,
-            plan=plan,
-            ranked_items=reranked_pairs,
-            max_tokens=max_tokens,
-            output_mode=output_mode,
-            include_sources=include_sources,
+        session.add(
+            RetrievalLog(
+                workspace_id=workspace_id,
+                project_id=project_id,
+                request_id=request_id,
+                channel=channel,
+                query=query,
+                query_plan={**plan.to_dict(), "match": match, "top": ranked[0].id if ranked else None},
+                candidate_counts=counts,
+                stage_latencies_ms=timings,
+                total_latency_ms=total_ms,
+                tokens_returned=tokens,
+                cited_chunk_ids=[c["chunk_id"] for c in reply.get("citations", []) if c.get("chunk_id")],
+                success=True,
+            )
         )
-        stage_latencies_ms["assembly"] = round((time.perf_counter() - t_asm) * 1000, 2)
-
-        total_latency_ms = round((time.perf_counter() - t_start) * 1000, 2)
-        cited_chunk_ids = [
-            c["chunk_id"] for c in assembled["citations"] if c.get("chunk_id")
-        ]
-
-        # 7. Persist retrieval log & usage metrics
-        log_entry = RetrievalLog(
-            workspace_id=workspace_id,
-            project_id=project_id,
-            request_id=request_id,
-            channel=channel,
-            query=query,
-            query_plan=plan.to_dict(),
-            candidate_counts=candidate_counts,
-            stage_latencies_ms=stage_latencies_ms,
-            total_latency_ms=total_latency_ms,
-            tokens_returned=assembled["tokens_used"],
-            cited_chunk_ids=cited_chunk_ids,
-            success=True,
-        )
-        session.add(log_entry)
         session.add(
             UsageRecord(
                 workspace_id=workspace_id,
@@ -219,27 +247,22 @@ async def hybrid_search(
                 quantity=1.0,
                 unit="requests",
                 estimated_cost_usd=0.0,
-                metadata_={"channel": channel, "tokens_returned": assembled["tokens_used"]},
+                metadata_={"channel": channel, "tokens_returned": tokens},
             )
         )
         await session.flush()
 
         if include_debug:
-            assembled["debug"] = {
+            reply["debug"] = {
                 "query_plan": plan.to_dict(),
-                "candidate_counts": candidate_counts,
-                "stage_latencies_ms": stage_latencies_ms,
-                "total_latency_ms": total_latency_ms,
-                "fused_top": [
-                    {"id": c.candidate_id, "channel": c.channel, "rrf_score": round(s, 5)}
-                    for c, s in fused[:10]
-                ],
-                "reranked_top": [
-                    {"id": c.candidate_id, "type": c.record_type, "score": round(s, 5)}
-                    for c, s in reranked_pairs[:10]
+                "candidate_counts": counts,
+                "stage_latencies_ms": timings,
+                "total_latency_ms": total_ms,
+                "top": [
+                    {"id": i.id, "title": i.title, "score": round(i.score, 4), "coverage": round(i.coverage, 3)}
+                    for i in ranked[:10]
                 ],
             }
-        else:
-            assembled["latency_ms"] = total_latency_ms
-
-        return assembled
+        elif channel != "mcp":
+            reply["latency_ms"] = total_ms
+        return reply

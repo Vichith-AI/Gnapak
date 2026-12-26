@@ -2,8 +2,10 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
+    Computed,
     DateTime,
     ForeignKey,
     Index,
@@ -13,7 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -47,6 +49,12 @@ class Episode(Base, UUIDPrimaryKeyMixin):
     )
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False, default=dict)
+    search_tsv: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('english', title || ' ' || goal || ' ' || summary)", persisted=True),
+        nullable=True,
+        deferred=True,
+    )
 
     __table_args__ = (
         UniqueConstraint("project_id", "session_key", name="uq_episodes_project_session_key"),
@@ -114,9 +122,29 @@ class MemoryEvent(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
     idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     submitted_by: Mapped[str] = mapped_column(String(255), nullable=False, default="agent")
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False, default=dict)
+    # Null on records saved before search by meaning existed; the backfill script fills it in
+    title: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("agent_tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    embedding_model_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("embedding_models.id", ondelete="SET NULL"), nullable=True
+    )
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True, deferred=True)
+    search_tsv: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "setweight(to_tsvector('english', coalesce(title, left(split_part(content, E'\\n', 1), 200))), 'A')"
+            " || setweight(to_tsvector('english', content), 'B')",
+            persisted=True,
+        ),
+        nullable=True,
+        deferred=True,
+    )
 
     __table_args__ = (
         UniqueConstraint("project_id", "idempotency_key", name="uq_memory_events_idempotency"),
+        Index("ix_memory_events_search_tsv", "search_tsv", postgresql_using="gin"),
         Index("ix_memory_events_ws_proj_status", "workspace_id", "project_id", "validation_status"),
     )
 
