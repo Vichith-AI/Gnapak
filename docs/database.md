@@ -5,7 +5,7 @@
 - **Two Database Roles**:
   - `gnapak_admin`: Superuser/owner used exclusively for Alembic schema migrations.
   - `gnapak_app`: Application runtime role (`NOSUPERUSER`, `NOBYPASSRLS`) ensuring Row-Level Security policies are strictly enforced on all tenant-scoped tables.
-- **RLS Session Variables**: Every authenticated request sets `SET LOCAL app.current_workspace_id = '<uuid>'` (or `app.bypass_rls = 'on'` only for explicit cross-workspace auth/lookup paths inside security services).
+- **RLS Session Variables**: Tenant transactions set `app.current_workspace_id` and `app.rls_bypass=off`; explicit authentication/lookup transactions may set `app.rls_bypass=on`. This guards missing filters, not SQL injection: the runtime role can set these variables itself.
 
 ## 2. Tables by Domain
 
@@ -49,3 +49,18 @@
 ## 3. Migrations Strategy
 - Single authoritative Alembic migration history in `backend/migrations/`.
 - `0001_initial_schema.py`: Creates all core tables, `vector` extension, GIN FTS indexes, HNSW vector index on `chunks.embedding`, composite tenant indexes, and PostgreSQL RLS policies (`ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY`).
+- `0002_tasks`: Adds tracked tasks and entries.
+- `0003_records_and_handover`: Adds memory title, task/model refs and 1024-dimensional vectors;
+  task scope, refs, worker identity/activity and note author. Adds generated weighted text
+  indexes to records, facts, decisions, episodes, tasks and entries, paired with project ids.
+  Facts and decisions expose a generated `memory_event_id` from metadata to avoid duplicate
+  retrieval and review of statements belonging to a whole record. Adds date/id/checksum and
+  evidence indexes used by large projects.
+
+Migration 0003 installs `btree_gin` and attempts to mark PostgreSQL's built-in text match
+function `LEAKPROOF` so the planner can use FTS indexes through RLS. This is a database-wide
+planner change and requires a superuser; a permissions warning leaves correctness intact
+but may leave search slow. Review it with the database operator before deployment. Downgrade
+does not reset that function flag or remove shared extensions. Use a disposable database to
+test downgrade/upgrade; keep backups before deploying. Backfill old titles/vectors separately
+with `infrastructure/scripts/backfill_records.py`, beginning with `--dry-run`.

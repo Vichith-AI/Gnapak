@@ -86,14 +86,15 @@ services:
     build:
       context: ./apps/web
       dockerfile: ../../infrastructure/docker/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL-http://localhost:8000}
+        NEXT_PUBLIC_MCP_URL: ${NEXT_PUBLIC_MCP_URL-http://localhost:8001/mcp}
     container_name: gnapak-web
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
-      NEXT_PUBLIC_MCP_URL: http://localhost:8001/mcp
     ports:
       - "3000:3000"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   pgdata:

@@ -26,7 +26,9 @@ router = APIRouter(prefix="/v1/memory", tags=["memory"])
 class RecordMemoryRequest(BaseModel):
     project_id: UUID
     session_id: str | None = None
-    memory_type: str = Field(default="semantic", pattern="^(episodic|semantic|decision|issue|task)$")
+    memory_type: str = Field(default="semantic", pattern="^(episodic|semantic|procedural|decision|issue|task)$")
+    title: str | None = Field(default=None, max_length=300)
+    task_id: UUID | None = None
     content: str = Field(min_length=1, max_length=32000)
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -37,6 +39,7 @@ class RecordMemoryRequest(BaseModel):
 class UpdateMemoryRequest(BaseModel):
     operation: str = Field(pattern="^(approve|verify|reject|supersede|retract)$")
     replacement_content: str | None = None
+    title: str | None = Field(default=None, max_length=300)
     reason: str = ""
     evidence: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -201,6 +204,8 @@ async def post_memory(
             principal=principal,
             memory_type=payload.memory_type,
             content=payload.content,
+            title=payload.title,
+            task_id=payload.task_id,
             session_id=payload.session_id,
             evidence=payload.evidence,
             metadata=payload.metadata,
@@ -228,6 +233,7 @@ async def patch_memory(
             memory_id=memory_id,
             operation=payload.operation,
             replacement_content=payload.replacement_content,
+            title=payload.title,
             reason=payload.reason,
             evidence=payload.evidence,
         )

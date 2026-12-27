@@ -1,5 +1,5 @@
+import asyncio
 import json
-import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -10,10 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.exceptions import (
     AuthorizationError,
     ConflictError,
+    GnapakError,
     NotFoundError,
     ValidationError,
 )
+from backend.core.logging import get_logger
 from backend.database.models import (
+    AgentTask,
     Decision,
     Entity,
     Episode,
@@ -24,6 +27,9 @@ from backend.database.models import (
     Relationship,
     UsageRecord,
 )
+from backend.modules.ingestion.service import ensure_default_embedding_model
+from backend.modules.memory.records import ParsedRecord, contradicts, parse_record
+from backend.modules.memory.refs import find_by_ref
 from backend.modules.security.service import (
     AuthPrincipal,
     authorize_project_in_session,
@@ -31,7 +37,11 @@ from backend.modules.security.service import (
     record_audit_log,
 )
 from backend.modules.snapshots.service import invalidate_snapshot, lock_project
-from backend.providers.extraction.service import get_extraction_provider
+from backend.providers.embeddings.service import get_embedding_provider
+from backend.providers.extraction.relationships import canonical_name
+from backend.providers.extraction.service import ExtractionBundle, get_extraction_provider, ground_relationships
+
+logger = get_logger(__name__)
 
 
 # --- Working Memory (Redis TTL ephemeral task state) ---
@@ -230,25 +240,203 @@ async def get_session_history(
     return out
 
 
-# --- Memory Write & Validation Pipeline ---
+# --- Saving records ---
 
-def _detect_statement_conflict(existing: str, candidate: str) -> bool:
-    """Flag a *possible* contradiction for review. A lexical heuristic, not reasoning.
+TYPES = {"semantic", "episodic", "procedural", "decision", "issue", "task"}
+TRUSTED = {"accepted", "verified", "approved", "consolidated"}
+OPEN = ["pending", "approved", "consolidated", "disputed"]
+MAX_CONTENT = 32_000
+_EVENT_STATUS = {"proposed": "pending", "accepted": "approved", "verified": "approved", "retracted": "rejected"}
 
-    Catches opposite polarity on a shared subject, and two near-identical statements
-    that differ in a value ("engine is PostgreSQL" vs "engine is MySQL").
-    """
-    e_low, c_low = existing.lower(), candidate.lower()
-    e_words = set(re.findall(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*", e_low))
-    c_words = set(re.findall(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*", c_low))
-    if len({w for w in e_words & c_words if len(w) > 4}) < 2:
-        return False
-    neg_markers = ("not ", "never ", "deprecated", "replaced", "removed", "instead of", "no longer")
-    if any(m in e_low for m in neg_markers) != any(m in c_low for m in neg_markers):
-        return True
-    only_e, only_c = e_words - c_words, c_words - e_words
-    similarity = len(e_words & c_words) / len(e_words | c_words)
-    return bool(only_e) and bool(only_c) and similarity >= 0.6
+
+async def embed_record(title: str, content: str) -> list[float] | None:
+    """The record's meaning as a vector. Saving must not fail when the model is unavailable."""
+    try:
+        vectors = await asyncio.wait_for(
+            get_embedding_provider().embed_texts([f"{title}\n{content}"[:8000]]), timeout=20
+        )
+        return vectors[0]
+    except Exception as exc:  # noqa: BLE001 - the backfill script fills in what is missing
+        logger.warning("Record saved without an embedding", error=str(exc)[:200])
+        return None
+
+
+async def _likely_conflicts(
+    session: AsyncSession, *, project_id: UUID, event: MemoryEvent, statements: list[str]
+) -> list[dict[str, Any]]:
+    """Compare with the few records that share this one's rare words, not with everything."""
+    from backend.modules.retrieval import channels
+    from backend.modules.retrieval.ranking import query_terms
+
+    terms = await query_terms(session, project_id=project_id, query=f"{event.title} {' '.join(statements)}"[:1500])
+    near = await channels.records(session, project_id, terms, None, history=False, limit=12)
+    near += await channels.loose_knowledge(session, project_id, terms, history=False, limit=12)
+    out: list[dict[str, Any]] = []
+    for item in near:
+        if item.id == str(event.id):
+            continue
+        for old in item.passages[:40]:
+            new = next((s for s in statements[:40] if contradicts(old, s)), None)
+            if new is None:
+                continue
+            kind = item.extra["record_type"]
+            out.append(
+                {
+                    "record_id": item.id,
+                    "record_title": item.title,
+                    "existing_statement": old,
+                    "new_statement": new,
+                }
+            )
+            session.add(
+                KnowledgeEvidence(
+                    workspace_id=event.workspace_id,
+                    project_id=project_id,
+                    knowledge_type=kind,
+                    knowledge_id=UUID(item.id),
+                    memory_event_id=event.id,
+                    evidence_type="agent_observation",
+                    stance="contradicting",
+                    excerpt=new[:300],
+                    confidence=0.65,
+                )
+            )
+            break
+        if len(out) == 5:
+            break
+    return out
+
+
+async def _add_knowledge(
+    session: AsyncSession, *, event: MemoryEvent, parsed: ParsedRecord, bundle: ExtractionBundle,
+    split_facts: bool, reviewed: bool, metadata: dict[str, Any],
+) -> tuple[list[str], list[str]]:
+    """Facts, decisions and links read out of a record. The record itself stays whole."""
+    status = "accepted" if reviewed else "proposed"
+    where = {"workspace_id": event.workspace_id, "project_id": event.project_id}
+
+    def evidence(kind: str, row_id: UUID, excerpt: str, stance: str = "supporting") -> KnowledgeEvidence:
+        return KnowledgeEvidence(
+            **where, knowledge_type=kind, knowledge_id=row_id, memory_event_id=event.id,
+            evidence_type="agent_observation", stance=stance, excerpt=excerpt[:1000], confidence=0.8,
+        )
+
+    entities: dict[str, Entity] = {}
+    for ent in bundle.entities:
+        name = canonical_name(ent.name)
+        norm = name.casefold()
+        row = await session.scalar(
+            select(Entity).where(Entity.project_id == event.project_id, Entity.normalized_name == norm)
+        )
+        if row is None:
+            row = Entity(
+                **where, entity_type=ent.entity_type, canonical_name=name, normalized_name=norm,
+                aliases=ent.aliases, summary=ent.summary, status=status,
+            )
+            session.add(row)
+            await session.flush()
+        entities[norm] = row
+
+    facts: list[str] = []
+    decisions: list[str] = []
+    if parsed.is_decision:
+        row = Decision(
+            **where,
+            title=parsed.title[:512],
+            topic=str(metadata.get("topic") or "decision")[:255],
+            summary=" ".join(parsed.statements)[:4000],
+            rationale=parsed.rationale,
+            alternatives=list(metadata.get("alternatives") or []),
+            consequences=list(metadata.get("consequences") or []),
+            status=status,
+            decided_by=parsed.decided_by or metadata.get("agent_name"),
+            valid_from=parsed.decided_at or event.created_at or datetime.now(UTC),
+            metadata_={"memory_event_id": str(event.id)},
+        )
+        session.add(row)
+        await session.flush()
+        decisions.append(str(row.id))
+        session.add(evidence("decision", row.id, event.content))
+    else:
+        kind = {"issue": "issue", "task": "task"}.get(event.memory_type, "technical")
+        if split_facts:
+            found = [(f.statement, f.topic, f.fact_type, f.confidence, f.subject_entity) for f in bundle.facts]
+        elif len(parsed.statements) == 1:
+            subject = bundle.entities[0].name if bundle.entities else None
+            found = [(event.content, str(metadata.get("topic") or event.memory_type), kind, 0.75, subject)]
+        else:
+            found = []
+        for statement, topic, fact_type, confidence, subject in found:
+            entity = entities.get(canonical_name(subject or "").casefold())
+            fact = Fact(
+                **where, subject_entity_id=entity.id if entity else None, topic=topic[:255], statement=statement,
+                fact_type=fact_type, status=status, confidence=confidence,
+                metadata_={"memory_event_id": str(event.id)},
+            )
+            session.add(fact)
+            await session.flush()
+            facts.append(str(fact.id))
+            session.add(evidence("fact", fact.id, statement))
+
+    for rel, stance in [*[(r, "supporting") for r in bundle.relationships], *[(r, "contradicting") for r in bundle.denied_relationships]]:
+        src, tgt = entities.get(canonical_name(rel.source_entity).casefold()), entities.get(canonical_name(rel.target_entity).casefold())
+        if not (src and tgt):
+            continue
+        same = await session.scalar(
+            select(Relationship).where(
+                Relationship.source_entity_id == src.id, Relationship.target_entity_id == tgt.id,
+                Relationship.relation_type == rel.relation_type, Relationship.valid_to.is_(None),
+                Relationship.status.not_in(["rejected", "retracted", "superseded"]),
+            )
+        )
+        if same is None:
+            same = Relationship(
+                    **where, source_entity_id=src.id, target_entity_id=tgt.id, relation_type=rel.relation_type,
+                    description=rel.description, confidence=rel.confidence, status=status,
+                    metadata_={"memory_event_id": str(event.id)},
+                )
+            session.add(same)
+            await session.flush()
+        session.add(evidence("relationship", same.id, rel.description or event.content, stance))
+    await session.flush()
+    return facts, decisions
+
+
+async def _save_event(
+    session: AsyncSession, *, workspace_id: UUID, project_id: UUID, principal: AuthPrincipal, memory_type: str,
+    content: str, title: str | None, reviewed: bool, metadata: dict[str, Any], evidence: list[dict[str, Any]],
+    episode_id: UUID | None = None, task_id: UUID | None = None, idempotency_key: str | None = None,
+    operation: str = "record", vector: list[float] | None = None,
+) -> tuple[MemoryEvent, ParsedRecord, list[str], list[str]]:
+    parsed = parse_record(content, memory_type, title)
+    metadata = {"agent_name": principal.display_name, **metadata}
+    model = await ensure_default_embedding_model(session) if vector is not None else None
+    event = MemoryEvent(
+        workspace_id=workspace_id,
+        project_id=project_id,
+        episode_id=episode_id,
+        task_id=task_id,
+        memory_type="decision" if parsed.is_decision else memory_type,
+        operation=operation,
+        title=parsed.title[:300],
+        content=content.strip(),
+        evidence=evidence,
+        validation_status="approved" if reviewed else "pending",
+        idempotency_key=idempotency_key,
+        submitted_by=principal.actor_id,
+        metadata_=metadata,
+        embedding=vector,
+        embedding_model_id=model.id if model else None,
+    )
+    session.add(event)
+    await session.flush()
+    extractor = get_extraction_provider()
+    bundle = ground_relationships(await extractor.extract_knowledge(content, context_hint=memory_type), content)
+    facts, decisions = await _add_knowledge(
+        session, event=event, parsed=parsed, bundle=bundle, reviewed=reviewed, metadata=metadata,
+        split_facts=extractor.provider_name != "heuristic" and bool(bundle.facts),
+    )
+    return event, parsed, facts, decisions
 
 
 async def record_memory(
@@ -259,6 +447,8 @@ async def record_memory(
     principal: AuthPrincipal,
     memory_type: str,
     content: str,
+    title: str | None = None,
+    task_id: UUID | None = None,
     session_id: str | None = None,
     evidence: list[dict[str, Any]] | None = None,
     metadata: dict[str, Any] | None = None,
@@ -266,28 +456,54 @@ async def record_memory(
     submitted_by: str | None = None,
     auto_approve: bool = False,
 ) -> dict[str, Any]:
-    """Validate and record new agent memory into episodic/proposed semantic storage."""
+    """Save one record. It waits for a person unless a person (or admin key) saves it as approved."""
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="write")
-    if not content.strip():
-        raise ValidationError("Memory content cannot be empty")
+    content = content.strip()
+    if not content:
+        raise ValidationError("content is empty. Write the knowledge as one or more full sentences.")
+    if len(content) > MAX_CONTENT:
+        raise ValidationError(
+            f"content is {len(content):,} characters; the limit is {MAX_CONTENT:,}. "
+            "Split it into one record per subject, or upload it as a file."
+        )
+    if memory_type not in TYPES:
+        raise ValidationError(f"memory_type must be one of: {', '.join(sorted(TYPES))}")
+    if auto_approve and not principal.can_review:
+        raise AuthorizationError("Only a person or an admin key can save knowledge as approved")
+    metadata = dict(metadata or {})
+    if submitted_by:
+        metadata.setdefault("agent_name", submitted_by[:120])
+    if task_id is not None:
+        task = await session.get(AgentTask, task_id)
+        if task is None or task.project_id != project_id:
+            raise NotFoundError("No task with that task_id in this project. Call list_tasks to see the ids.")
+
+    # Before taking the project lock: this may call a model over the network
+    parsed = parse_record(content, memory_type, title)
+    vector = await embed_record(parsed.title, content)
     await lock_project(session, project_id)
 
+    def known(event: MemoryEvent, note: str) -> dict[str, Any]:
+        return {
+            "id": str(event.id),
+            "memory_event_id": str(event.id),
+            "title": event.title or parsed.title,
+            "validation_status": event.validation_status,
+            "deduplicated": True,
+            "created_facts": [],
+            "created_decisions": [],
+            "conflicts_detected": [],
+            "note": note,
+        }
+
     if idempotency_key:
-        existing_ev = await session.scalar(
+        existing = await session.scalar(
             select(MemoryEvent).where(
-                MemoryEvent.project_id == project_id,
-                MemoryEvent.idempotency_key == idempotency_key,
+                MemoryEvent.project_id == project_id, MemoryEvent.idempotency_key == idempotency_key
             )
         )
-        if existing_ev is not None:
-            return {
-                "memory_event_id": str(existing_ev.id),
-                "validation_status": existing_ev.validation_status,
-                "deduplicated": True,
-                "created_facts": [],
-                "created_decisions": [],
-                "conflicts_detected": [],
-            }
+        if existing is not None:
+            return known(existing, "This idempotency_key was already used; nothing new was saved.")
 
     episode: Episode | None = None
     if session_id:
@@ -297,9 +513,9 @@ async def record_memory(
             project_id=project_id,
             principal=principal,
             session_key=session_id,
-            agent_name=submitted_by or (metadata or {}).get("agent_name", "agent"),
-            title=(metadata or {}).get("session_title", f"Session {session_id}"),
-            goal=(metadata or {}).get("goal", ""),
+            agent_name=str(metadata.get("agent_name") or principal.display_name),
+            title=metadata.get("session_title", f"Session {session_id}"),
+            goal=metadata.get("goal", ""),
         )
         await append_episode_message(
             session,
@@ -310,222 +526,40 @@ async def record_memory(
             content=content,
             metadata={"memory_type": memory_type},
         )
-        if unfinished := (metadata or {}).get("unfinished_tasks"):
+        if unfinished := metadata.get("unfinished_tasks"):
             episode.unfinished_tasks = list(unfinished)
-        if summary := (metadata or {}).get("session_summary"):
+        if summary := metadata.get("session_summary"):
             episode.summary = summary
-        if (metadata or {}).get("session_completed"):
+        if metadata.get("session_completed"):
             episode.status = "completed"
             episode.ended_at = datetime.now(UTC)
 
-    if auto_approve and not principal.can_review:
-        raise AuthorizationError("Only a human user or admin key can auto-approve memory")
-    ev_status = "approved" if auto_approve else "pending"
-    mem_event = MemoryEvent(
-        workspace_id=workspace_id,
-        project_id=project_id,
-        episode_id=episode.id if episode else None,
-        memory_type=memory_type,
-        operation="record",
-        content=content.strip(),
-        evidence=evidence or [],
-        validation_status=ev_status,
-        idempotency_key=idempotency_key,
-        submitted_by=submitted_by or principal.actor_id,
-        metadata_=metadata or {},
+    twin = await session.scalar(
+        select(MemoryEvent)
+        .where(
+            MemoryEvent.project_id == project_id,
+            func.md5(MemoryEvent.content) == func.md5(content),
+            MemoryEvent.validation_status.in_(OPEN),
+            MemoryEvent.operation != "stale_report",
+        )
+        .limit(1)
     )
-    session.add(mem_event)
-    await session.flush()
-
-    # Extract structured entities/facts/decisions (never silently overwrite verified facts!)
-    extractor = get_extraction_provider()
-    bundle = await extractor.extract_knowledge(content, context_hint=memory_type)
-
-    target_status = "accepted" if auto_approve else "proposed"
-    created_facts: list[str] = []
-    created_decisions: list[str] = []
-    conflicts: list[dict[str, Any]] = []
-
-    entity_map: dict[str, Entity] = {}
-    for ent in bundle.entities:
-        norm = ent.name.strip().lower()
-        row = await session.scalar(
-            select(Entity).where(Entity.project_id == project_id, Entity.normalized_name == norm)
-        )
-        if row is None:
-            row = Entity(
-                workspace_id=workspace_id,
-                project_id=project_id,
-                entity_type=ent.entity_type,
-                canonical_name=ent.name.strip(),
-                normalized_name=norm,
-                aliases=ent.aliases,
-                summary=ent.summary,
-                status=target_status,
-            )
-            session.add(row)
-            await session.flush()
-        entity_map[norm] = row
-
-    # Load existing active facts for duplicate/conflict checks
-    existing_facts = (
-        await session.scalars(
-            select(Fact).where(
-                Fact.project_id == project_id,
-                Fact.valid_to.is_(None),
-                Fact.status.in_(["verified", "accepted", "proposed"]),
-            )
-        )
-    ).all()
-
-    fact_inputs = list(bundle.facts)
-    if not fact_inputs and memory_type in {"semantic", "issue", "task"}:
-        from backend.providers.extraction.service import ExtractedFact
-
-        fact_inputs = [
-            ExtractedFact(
-                topic=(metadata or {}).get("topic", memory_type),
-                statement=content.strip(),
-                fact_type="issue" if memory_type == "issue" else "task" if memory_type == "task" else "technical",
-                confidence=0.75,
-                excerpt=content.strip()[:300],
-            )
-        ]
-
-    for f in fact_inputs:
-        # Exact duplicate check
-        dup = next(
-            (ef for ef in existing_facts if ef.statement.strip().lower() == f.statement.strip().lower()),
-            None,
-        )
-        if dup is not None:
-            session.add(
-                KnowledgeEvidence(
-                    workspace_id=workspace_id,
-                    project_id=project_id,
-                    knowledge_type="fact",
-                    knowledge_id=dup.id,
-                    memory_event_id=mem_event.id,
-                    evidence_type="agent_observation",
-                    stance="supporting",
-                    excerpt=f.excerpt or content[:300],
-                    confidence=f.confidence,
-                )
-            )
-            continue
-
-        subj = entity_map.get((f.subject_entity or "").lower())
-        fact_row = Fact(
-            workspace_id=workspace_id,
-            project_id=project_id,
-            subject_entity_id=subj.id if subj else None,
-            topic=f.topic,
-            statement=f.statement,
-            fact_type=f.fact_type,
-            status=target_status,
-            confidence=f.confidence,
-            metadata_={"memory_event_id": str(mem_event.id), **(metadata or {})},
-        )
-        session.add(fact_row)
+    if twin is not None:
         await session.flush()
-        created_facts.append(str(fact_row.id))
+        return known(twin, "The same text is already saved; nothing new was saved.")
 
-        session.add(
-            KnowledgeEvidence(
-                workspace_id=workspace_id,
-                project_id=project_id,
-                knowledge_type="fact",
-                knowledge_id=fact_row.id,
-                memory_event_id=mem_event.id,
-                evidence_type="agent_observation",
-                stance="supporting",
-                excerpt=f.excerpt or content[:300],
-                confidence=f.confidence,
-            )
-        )
-
-        # Conflict check against existing facts
-        for ef in existing_facts:
-            if _detect_statement_conflict(ef.statement, f.statement):
-                conflicts.append(
-                    {
-                        "existing_fact_id": str(ef.id),
-                        "existing_statement": ef.statement,
-                        "new_fact_id": str(fact_row.id),
-                        "new_statement": fact_row.statement,
-                    }
-                )
-                session.add(
-                    KnowledgeEvidence(
-                        workspace_id=workspace_id,
-                        project_id=project_id,
-                        knowledge_type="fact",
-                        knowledge_id=ef.id,
-                        memory_event_id=mem_event.id,
-                        evidence_type="agent_observation",
-                        stance="contradicting",
-                        excerpt=f.statement[:300],
-                        confidence=0.65,
-                    )
-                )
-
-    for dec in bundle.decisions:
-        dec_row = Decision(
-            workspace_id=workspace_id,
-            project_id=project_id,
-            title=dec.title,
-            topic=dec.topic,
-            summary=dec.summary,
-            rationale=dec.rationale,
-            alternatives=dec.alternatives,
-            consequences=dec.consequences,
-            status=target_status,
-            decided_by=submitted_by or principal.actor_id,
-            metadata_={"memory_event_id": str(mem_event.id)},
-        )
-        session.add(dec_row)
-        await session.flush()
-        created_decisions.append(str(dec_row.id))
-        session.add(
-            KnowledgeEvidence(
-                workspace_id=workspace_id,
-                project_id=project_id,
-                knowledge_type="decision",
-                knowledge_id=dec_row.id,
-                memory_event_id=mem_event.id,
-                evidence_type="agent_observation",
-                stance="supporting",
-                excerpt=dec.excerpt or content[:300],
-                confidence=0.8,
-            )
-        )
-
-    for rel in bundle.relationships:
-        src = entity_map.get(rel.source_entity.lower())
-        tgt = entity_map.get(rel.target_entity.lower())
-        if src and tgt:
-            rel_row = Relationship(
-                workspace_id=workspace_id,
-                project_id=project_id,
-                source_entity_id=src.id,
-                target_entity_id=tgt.id,
-                relation_type=rel.relation_type,
-                description=rel.description,
-                confidence=rel.confidence,
-                status=target_status,
-            )
-            session.add(rel_row)
-            await session.flush()
-
+    event, parsed, facts, decisions = await _save_event(
+        session, workspace_id=workspace_id, project_id=project_id, principal=principal, memory_type=memory_type,
+        content=content, title=title, reviewed=auto_approve, metadata=metadata, evidence=evidence or [],
+        episode_id=episode.id if episode else None, task_id=task_id, idempotency_key=idempotency_key, vector=vector,
+    )
+    conflicts = await _likely_conflicts(
+        session, project_id=project_id, event=event, statements=parsed.statements
+    )
     await invalidate_snapshot(session, project_id)
-
     session.add(
         UsageRecord(
-            workspace_id=workspace_id,
-            project_id=project_id,
-            metric_type="memory_writes",
-            quantity=1.0,
-            unit="events",
+            workspace_id=workspace_id, project_id=project_id, metric_type="memory_writes", quantity=1.0, unit="events"
         )
     )
     await record_audit_log(
@@ -533,48 +567,97 @@ async def record_memory(
         principal=principal,
         action="memory.record",
         resource_type="memory_event",
-        resource_id=str(mem_event.id),
+        resource_id=str(event.id),
         workspace_id=workspace_id,
         project_id=project_id,
         details={"memory_type": memory_type, "conflicts": len(conflicts)},
     )
-
     return {
-        "memory_event_id": str(mem_event.id),
+        "id": str(event.id),
+        "memory_event_id": str(event.id),
+        "title": event.title,
         "episode_id": str(episode.id) if episode else None,
-        "validation_status": mem_event.validation_status,
+        "validation_status": event.validation_status,
         "deduplicated": False,
-        "created_facts": created_facts,
-        "created_decisions": created_decisions,
+        "created_facts": facts,
+        "created_decisions": decisions,
         "conflicts_detected": conflicts,
     }
 
 
-def _require_reviewer_for_trusted(principal: AuthPrincipal, status: str) -> None:
-    if status in {"accepted", "verified", "approved", "consolidated"} and not principal.can_review:
-        raise AuthorizationError("Changing approved knowledge requires a human user or admin key")
+# --- Changing records ---
+
+Record = MemoryEvent | Fact | Decision
 
 
-async def _refuse_if_replaced(session: AsyncSession, operation: str, memory_id: UUID) -> None:
-    for model in (Fact, Decision):
-        row = await session.get(model, memory_id)
-        if row is not None and row.superseded_by_id is not None:
-            raise ConflictError("This record was already replaced; change the newer version instead")
+def record_type(row: Record) -> str:
+    return {MemoryEvent: "memory_event", Fact: "fact", Decision: "decision"}[type(row)]
 
 
-async def _retire_knowledge_from_memory(session: AsyncSession, event_id: UUID, now: datetime) -> None:
-    """Facts and decisions read out of a withdrawn note go with it, unless approved since."""
-    for model in (Fact, Decision):
-        rows = await session.scalars(
-            select(model).where(
-                model.metadata_["memory_event_id"].astext == str(event_id),
-                model.status == "proposed",
-                model.valid_to.is_(None),
-            )
+def status_of(row: Record) -> str:
+    return row.validation_status if isinstance(row, MemoryEvent) else row.status
+
+
+def _set_status(row: Record, status: str, now: datetime) -> None:
+    if isinstance(row, MemoryEvent):
+        row.validation_status = _EVENT_STATUS.get(status, status)
+        return
+    row.status = status
+    row.updated_at = now
+    if status in {"rejected", "retracted", "superseded"}:
+        row.valid_to = now
+
+
+async def find_record(session: AsyncSession, workspace_id: UUID, ref: UUID | str) -> Record:
+    """A saved record, fact or decision by its full id or the first 8 characters."""
+    row = await find_by_ref(session, workspace_id, ref, (MemoryEvent, Fact, Decision))
+    if row is None:
+        raise NotFoundError(
+            f"No record with id '{ref}'. Use the id that search_context or record_memory returned."
         )
-        for row in rows:
-            row.status = "retracted"
-            row.valid_to = now
+    return row
+
+
+async def _derived(session: AsyncSession, event_id: UUID) -> list[Fact | Decision]:
+    rows: list[Fact | Decision] = []
+    for model in (Fact, Decision):
+        rows += (
+            await session.scalars(select(model).where(model.memory_event_id == event_id))
+        ).all()
+    return rows
+
+
+async def _family(session: AsyncSession, row: Record) -> tuple[MemoryEvent | None, list[Fact | Decision]]:
+    """The saved record behind a row, and everything read out of it."""
+    if isinstance(row, MemoryEvent):
+        return row, await _derived(session, row.id)
+    parent_id = (row.metadata_ or {}).get("memory_event_id")
+    parent = await session.get(MemoryEvent, UUID(parent_id)) if parent_id else None
+    return (parent, await _derived(session, parent.id)) if parent else (None, [row])
+
+
+def _require_reviewer(principal: AuthPrincipal, *rows: Record | None) -> None:
+    """Approved knowledge, or knowledge that was approved before someone disputed it."""
+    if principal.can_review:
+        return
+    for row in rows:
+        if row is not None and (status_of(row) in TRUSTED or (row.metadata_ or {}).get("approved_before")):
+            raise AuthorizationError(
+                "This record was approved by a person. Only a person or an admin key can change it; "
+                "use report_stale_context to flag it for review."
+            )
+
+
+async def _settle_reports(session: AsyncSession, ids: list[UUID], outcome: str) -> None:
+    """Close open stale reports once a reviewer has decided."""
+    for report in await session.scalars(
+        select(MemoryEvent).where(
+            MemoryEvent.operation == "stale_report",
+            MemoryEvent.validation_status == "pending",
+            MemoryEvent.metadata_["target_id"].astext.in_([str(i) for i in ids]),
+        )
+    ):
+        report.validation_status = outcome
 
 
 async def update_or_supersede_memory(
@@ -582,206 +665,151 @@ async def update_or_supersede_memory(
     *,
     workspace_id: UUID,
     principal: AuthPrincipal,
-    memory_id: UUID,
+    memory_id: UUID | str,
     operation: str,  # approve | verify | reject | supersede | retract
     replacement_content: str | None = None,
+    title: str | None = None,
     reason: str = "",
     evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Perform an auditable lifecycle transition or bitemporal supersession on a fact/decision/event."""
-    now = datetime.now(UTC)
+    """Approve, reject, withdraw or replace a record, together with what was read out of it."""
+    if operation not in {"approve", "verify", "reject", "retract", "supersede"}:
+        raise ValidationError("operation must be one of: approve, verify, reject, retract, supersede")
     if operation in {"approve", "verify"} and not principal.can_review:
-        raise AuthorizationError("Only a human user or admin key can approve or verify memory")
+        raise AuthorizationError("Only a person or an admin key can approve knowledge")
+    row = await find_record(session, workspace_id, memory_id)
+    await authorize_project_in_session(session, principal, workspace_id, row.project_id, required_scope="write")
+    if not isinstance(row, MemoryEvent) and row.superseded_by_id is not None:
+        raise ConflictError("This record was already replaced; change the newer version instead")
+    if isinstance(row, MemoryEvent) and row.validation_status == "superseded":
+        raise ConflictError("This record was already replaced; change the newer version instead")
 
-    # Locate target across Fact, Decision, or MemoryEvent
-    await _refuse_if_replaced(session, operation, memory_id)
-    fact = await session.scalar(select(Fact).where(Fact.id == memory_id, Fact.workspace_id == workspace_id))
-    if fact is not None:
-        await authorize_project_in_session(session, principal, workspace_id, fact.project_id, required_scope="write")
-        _require_reviewer_for_trusted(principal, fact.status)
-        if operation in {"approve", "verify"}:
-            fact.status = "verified" if operation == "verify" else "accepted"
-            fact.updated_at = now
-            new_id = None
-        elif operation == "reject":
-            fact.status = "rejected"
-            fact.valid_to = now
-            new_id = None
-        elif operation == "retract":
-            fact.status = "retracted"
-            fact.valid_to = now
-            new_id = None
-        elif operation == "supersede":
-            if not replacement_content or not replacement_content.strip():
-                raise ValidationError("replacement_content is required for supersede operation")
-            mem_ev = MemoryEvent(
-                workspace_id=workspace_id,
-                project_id=fact.project_id,
-                memory_type="semantic",
-                operation="supersede",
-                content=replacement_content.strip(),
-                evidence=evidence or [],
-                validation_status="approved",
-                submitted_by=principal.actor_id,
-                metadata_={"supersedes_id": str(fact.id), "reason": reason},
-            )
-            session.add(mem_ev)
-            await session.flush()
-            new_fact = Fact(
-                workspace_id=workspace_id,
-                project_id=fact.project_id,
-                subject_entity_id=fact.subject_entity_id,
-                topic=fact.topic,
-                statement=replacement_content.strip(),
-                fact_type=fact.fact_type,
-                status="accepted" if principal.can_review else "proposed",
-                confidence=0.9 if principal.can_review else 0.75,
-                valid_from=now,
-                transaction_at=now,
-                metadata_={"supersedes_id": str(fact.id), "reason": reason, "memory_event_id": str(mem_ev.id)},
-            )
-            session.add(new_fact)
-            await session.flush()
-            fact.status = "superseded"
-            fact.valid_to = now
-            fact.superseded_by_id = new_fact.id
-            fact.updated_at = now
-            session.add(
-                KnowledgeEvidence(
-                    workspace_id=workspace_id,
-                    project_id=fact.project_id,
-                    knowledge_type="fact",
-                    knowledge_id=new_fact.id,
-                    memory_event_id=mem_ev.id,
-                    evidence_type="manual_approval",
-                    stance="supporting",
-                    excerpt=replacement_content.strip()[:300],
-                    confidence=0.95,
-                )
-            )
-            new_id = str(new_fact.id)
-        else:
-            raise ValidationError(f"Unsupported operation '{operation}'")
+    now = datetime.now(UTC)
+    event, derived = await _family(session, row)
+    # A row that is the whole of its record moves with it. One sentence of an older,
+    # split-up record changes alone.
+    whole = isinstance(row, MemoryEvent) or (event is not None and len(derived) == 1)
+    _require_reviewer(principal, row, event)
+    group: list[Record] = [event, *derived] if whole and event else [row]
+    replacement: Record | None = None
 
-        await record_audit_log(
-            session,
-            principal=principal,
-            action=f"memory.{operation}",
-            resource_type="fact",
-            resource_id=str(fact.id),
-            workspace_id=workspace_id,
-            project_id=fact.project_id,
-            details={"reason": reason, "new_id": new_id},
+    if operation in {"approve", "verify"}:
+        for r in group:
+            if r is row or status_of(r) in {"proposed", "pending", "disputed"}:
+                _set_status(r, "verified" if operation == "verify" else "accepted", now)
+                r.metadata_ = {k: v for k, v in (r.metadata_ or {}).items() if k != "approved_before"}
+        await _settle_reports(session, [r.id for r in group], "rejected")
+    elif operation in {"reject", "retract"}:
+        for r in group:
+            # Something a person approved on its own outlives the note it came from
+            if r is row or r is event or status_of(r) in {"proposed", "disputed"}:
+                _set_status(r, "rejected" if operation == "reject" else "retracted", now)
+        await _settle_reports(session, [r.id for r in group], "approved")
+    else:
+        text = (replacement_content or "").strip()
+        if not text:
+            raise ValidationError("replacement_content is required: write the full corrected text")
+        kind = event.memory_type if event else "decision" if isinstance(row, Decision) else "semantic"
+        fragment = not whole
+        title = (title or "").strip() or None
+        if title is None and whole and event and event.title != parse_record(event.content, event.memory_type).title:
+            title = event.title  # someone wrote this title, so it outlives the old text
+        vector = await embed_record(parse_record(text, kind, title).title, text)
+        new_event, _, facts, decisions = await _save_event(
+            session, workspace_id=workspace_id, project_id=row.project_id, principal=principal,
+            memory_type="semantic" if fragment and isinstance(row, Fact) else kind,
+            content=text, title=title, reviewed=principal.can_review, operation="supersede", vector=vector,
+            evidence=evidence or [], episode_id=event.episode_id if event else None,
+            task_id=event.task_id if event else None,
+            metadata={"supersedes_id": str(row.id), "reason": reason},
         )
-        await invalidate_snapshot(session, fact.project_id)
-        return {"id": str(fact.id), "record_type": "fact", "status": fact.status, "replacement_id": new_id}
+        for old in group:
+            if isinstance(old, MemoryEvent):
+                old.metadata_ = {**(old.metadata_ or {}), "superseded_by": str(new_event.id)}
+                _set_status(old, "superseded", now)
+                continue
+            ids = facts if isinstance(old, Fact) else decisions
+            if not ids and old is row:
+                ids = [str(await _mirror(session, old, new_event, reviewed=principal.can_review))]
+            if ids:
+                old.superseded_by_id = UUID(ids[0])
+            if old is row or old.status in {"proposed", "disputed"}:
+                _set_status(old, "superseded", now)
+        replacement = new_event if isinstance(row, MemoryEvent) else await session.get(type(row), row.superseded_by_id)
+        await _settle_reports(session, [r.id for r in group], "approved")
 
-    dec = await session.scalar(select(Decision).where(Decision.id == memory_id, Decision.workspace_id == workspace_id))
-    if dec is not None:
-        await authorize_project_in_session(session, principal, workspace_id, dec.project_id, required_scope="write")
-        _require_reviewer_for_trusted(principal, dec.status)
-        if operation in {"approve", "verify"}:
-            dec.status = "verified" if operation == "verify" else "accepted"
-            dec.updated_at = now
-            new_id = None
-        elif operation == "reject":
-            dec.status = "rejected"
-            dec.valid_to = now
-            new_id = None
-        elif operation == "retract":
-            dec.status = "retracted"
-            dec.valid_to = now
-            new_id = None
-        elif operation == "supersede":
-            if not replacement_content or not replacement_content.strip():
-                raise ValidationError("replacement_content is required for supersede operation")
-            new_dec = Decision(
-                workspace_id=workspace_id,
-                project_id=dec.project_id,
-                title=f"Supersedes: {dec.title}"[:500],
-                topic=dec.topic,
-                summary=replacement_content.strip(),
-                rationale=reason or "Supersedes prior decision.",
-                status="accepted" if principal.can_review else "proposed",
-                decided_by=principal.actor_id,
-                valid_from=now,
-                transaction_at=now,
-                metadata_={"supersedes_id": str(dec.id)},
-            )
-            session.add(new_dec)
-            await session.flush()
-            dec.status = "superseded"
-            dec.valid_to = now
-            dec.superseded_by_id = new_dec.id
-            dec.updated_at = now
-            new_id = str(new_dec.id)
-        else:
-            raise ValidationError(f"Unsupported operation '{operation}'")
-
-        await record_audit_log(
-            session,
-            principal=principal,
-            action=f"memory.{operation}",
-            resource_type="decision",
-            resource_id=str(dec.id),
-            workspace_id=workspace_id,
-            project_id=dec.project_id,
-            details={"reason": reason, "new_id": new_id},
-        )
-        await invalidate_snapshot(session, dec.project_id)
-        return {"id": str(dec.id), "record_type": "decision", "status": dec.status, "replacement_id": new_id}
-
-    ev = await session.scalar(
-        select(MemoryEvent).where(MemoryEvent.id == memory_id, MemoryEvent.workspace_id == workspace_id)
+    await session.flush()
+    new_id = str(replacement.id) if replacement else None
+    await record_audit_log(
+        session,
+        principal=principal,
+        action=f"memory.{operation}",
+        resource_type=record_type(row),
+        resource_id=str(row.id),
+        workspace_id=workspace_id,
+        project_id=row.project_id,
+        details={"reason": reason, "new_id": new_id},
     )
-    if ev is not None:
-        await authorize_project_in_session(session, principal, workspace_id, ev.project_id, required_scope="write")
-        _require_reviewer_for_trusted(principal, ev.validation_status)
-        if operation in {"approve", "verify"}:
-            ev.validation_status = "approved"
-        elif operation in {"reject", "retract"}:
-            ev.validation_status = "rejected"
-        elif operation == "supersede":
-            if not replacement_content or not replacement_content.strip():
-                raise ValidationError("replacement_content is required for supersede operation")
-            replacement = MemoryEvent(
-                workspace_id=workspace_id,
-                project_id=ev.project_id,
-                episode_id=ev.episode_id,
-                memory_type=ev.memory_type,
-                operation="supersede",
-                content=replacement_content.strip(),
-                evidence=evidence or [],
-                validation_status="approved" if principal.can_review else "pending",
-                submitted_by=principal.actor_id,
-                metadata_={"supersedes_id": str(ev.id), "reason": reason},
-            )
-            session.add(replacement)
-            await session.flush()
-            ev.validation_status = "superseded"
-        else:
-            raise ValidationError(f"Unsupported operation '{operation}'")
-        if ev.validation_status in {"rejected", "superseded"}:
-            await _retire_knowledge_from_memory(session, ev.id, now)
-        await record_audit_log(
-            session,
-            principal=principal,
-            action=f"memory.{operation}",
-            resource_type="memory_event",
-            resource_id=str(ev.id),
-            workspace_id=workspace_id,
-            project_id=ev.project_id,
-            details={"reason": reason},
-        )
-        await invalidate_snapshot(session, ev.project_id)
-        return {
-            "id": str(ev.id),
-            "record_type": "memory_event",
-            "status": ev.validation_status,
-            "replacement_id": str(replacement.id) if operation == "supersede" else None,
-        }
+    await invalidate_snapshot(session, row.project_id)
+    return {"id": str(row.id), "record_type": record_type(row), "status": status_of(row), "replacement_id": new_id}
 
-    raise NotFoundError("Memory record not found")
+
+async def _mirror(session: AsyncSession, old: Fact | Decision, event: MemoryEvent, *, reviewed: bool) -> UUID:
+    """The new version of a fact or decision, when the new text did not produce one itself."""
+    shared = {
+        "workspace_id": old.workspace_id,
+        "project_id": old.project_id,
+        "topic": old.topic,
+        "status": "accepted" if reviewed else "proposed",
+        "metadata_": {"memory_event_id": str(event.id)},
+    }
+    row: Fact | Decision
+    if isinstance(old, Fact):
+        row = Fact(
+            **shared, subject_entity_id=old.subject_entity_id, statement=event.content, fact_type=old.fact_type,
+            confidence=0.9 if reviewed else 0.75,
+        )
+    else:
+        row = Decision(**shared, title=(event.title or old.title)[:512], summary=event.content[:4000])
+    session.add(row)
+    await session.flush()
+    session.add(
+        KnowledgeEvidence(
+            workspace_id=old.workspace_id, project_id=old.project_id, knowledge_type=record_type(row),
+            knowledge_id=row.id, memory_event_id=event.id, evidence_type="agent_observation",
+            stance="supporting", excerpt=event.content[:300], confidence=0.8,
+        )
+    )
+    return row.id
+
+
+async def review_many(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    principal: AuthPrincipal,
+    ids: list[UUID],
+    operation: str,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Approve or reject many records at once. One bad id does not stop the rest."""
+    if operation not in {"approve", "reject"}:
+        raise ValidationError("operation must be approve or reject")
+    if not principal.can_review:
+        raise AuthorizationError("Only a person or an admin key can review knowledge")
+    done: list[str] = []
+    failed: list[dict[str, str]] = []
+    for memory_id in dict.fromkeys(ids):
+        try:
+            async with session.begin_nested():
+                await update_or_supersede_memory(
+                    session, workspace_id=workspace_id, principal=principal, memory_id=memory_id,
+                    operation=operation, reason=reason,
+                )
+            done.append(str(memory_id))
+        except GnapakError as exc:
+            failed.append({"id": str(memory_id), "message": exc.message})
+    return {"done": done, "failed": failed}
 
 
 async def report_stale_context(
@@ -789,76 +817,58 @@ async def report_stale_context(
     *,
     workspace_id: UUID,
     principal: AuthPrincipal,
-    memory_id: UUID,
+    memory_id: UUID | str,
     issue_type: str,
     explanation: str,
     supporting_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Flag an existing fact/decision/chunk as disputed/stale with supporting evidence."""
-    fact = await session.scalar(select(Fact).where(Fact.id == memory_id, Fact.workspace_id == workspace_id))
-    if fact is not None:
-        await authorize_project_in_session(session, principal, workspace_id, fact.project_id, required_scope="write")
-        fact.status = "disputed"
-        ev_row = MemoryEvent(
-            workspace_id=workspace_id,
-            project_id=fact.project_id,
-            memory_type="issue",
-            operation="stale_report",
-            content=f"[{issue_type}] {explanation}",
-            evidence=supporting_evidence or [],
-            validation_status="pending",
-            submitted_by=principal.actor_id,
-            metadata_={"target_id": str(memory_id), "target_type": "fact"},
-        )
-        session.add(ev_row)
-        await session.flush()
+    """Flag a record as out of date or wrong. It stays readable, with a warning, until reviewed."""
+    if len(explanation.strip()) < 3:
+        raise ValidationError("explanation is empty. Say what is wrong and what is true now.")
+    row = await find_record(session, workspace_id, memory_id)
+    await authorize_project_in_session(session, principal, workspace_id, row.project_id, required_scope="write")
+    if status_of(row) in {"rejected", "retracted", "superseded"}:
+        raise ConflictError(f"This record is already {status_of(row)}, so there is nothing to report")
+    event, derived = await _family(session, row)
+    whole = isinstance(row, MemoryEvent) or (event is not None and len(derived) == 1)
+    group: list[Record] = [event, *derived] if whole and event else [row]
+    now = datetime.now(UTC)
+    for r in group:
+        if status_of(r) in {"rejected", "retracted", "superseded"}:
+            continue
+        if status_of(r) in TRUSTED:
+            r.metadata_ = {**(r.metadata_ or {}), "approved_before": True}
+        _set_status(r, "disputed", now)
+    target = group[0]
+    title = (target.title if isinstance(target, MemoryEvent) else None) or str(row.id)[:8]
+    report = MemoryEvent(
+        workspace_id=workspace_id,
+        project_id=row.project_id,
+        memory_type="issue",
+        operation="stale_report",
+        title=f"Out of date: {title}"[:300],
+        content=f"[{issue_type}] {explanation.strip()}",
+        evidence=supporting_evidence or [],
+        validation_status="pending",
+        submitted_by=principal.actor_id,
+        metadata_={
+            "target_id": str(target.id), "target_type": record_type(target), "agent_name": principal.display_name
+        },
+    )
+    session.add(report)
+    await session.flush()
+    for r in {target.id: target, row.id: row}.values():
         session.add(
             KnowledgeEvidence(
-                workspace_id=workspace_id,
-                project_id=fact.project_id,
-                knowledge_type="fact",
-                knowledge_id=fact.id,
-                memory_event_id=ev_row.id,
-                evidence_type="agent_observation",
-                stance="contradicting",
-                excerpt=explanation[:400],
-                confidence=0.85,
+                workspace_id=workspace_id, project_id=row.project_id, knowledge_type=record_type(r),
+                knowledge_id=r.id, memory_event_id=report.id, evidence_type="agent_observation",
+                stance="contradicting", excerpt=explanation.strip()[:400], confidence=0.85,
             )
         )
-        await invalidate_snapshot(session, fact.project_id)
-        return {"memory_id": str(fact.id), "status": "disputed", "report_event_id": str(ev_row.id)}
-
-    dec = await session.scalar(select(Decision).where(Decision.id == memory_id, Decision.workspace_id == workspace_id))
-    if dec is not None:
-        await authorize_project_in_session(session, principal, workspace_id, dec.project_id, required_scope="write")
-        dec.status = "disputed"
-        ev_row = MemoryEvent(
-            workspace_id=workspace_id,
-            project_id=dec.project_id,
-            memory_type="issue",
-            operation="stale_report",
-            content=f"[{issue_type}] {explanation}",
-            evidence=supporting_evidence or [],
-            validation_status="pending",
-            submitted_by=principal.actor_id,
-            metadata_={"target_id": str(memory_id), "target_type": "decision"},
-        )
-        session.add(ev_row)
-        await session.flush()
-        session.add(
-            KnowledgeEvidence(
-                workspace_id=workspace_id,
-                project_id=dec.project_id,
-                knowledge_type="decision",
-                knowledge_id=dec.id,
-                memory_event_id=ev_row.id,
-                evidence_type="agent_observation",
-                stance="contradicting",
-                excerpt=explanation[:400],
-                confidence=0.85,
-            )
-        )
-        await invalidate_snapshot(session, dec.project_id)
-        return {"memory_id": str(dec.id), "status": "disputed", "report_event_id": str(ev_row.id)}
-
-    raise NotFoundError("Target memory record not found")
+    await record_audit_log(
+        session, principal=principal, action="memory.report_stale", resource_type=record_type(row),
+        resource_id=str(row.id), workspace_id=workspace_id, project_id=row.project_id,
+        details={"issue_type": issue_type},
+    )
+    await invalidate_snapshot(session, row.project_id)
+    return {"memory_id": str(row.id), "status": "disputed", "report_event_id": str(report.id)}

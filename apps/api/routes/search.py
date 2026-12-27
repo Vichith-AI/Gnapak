@@ -23,7 +23,7 @@ class SearchRequest(BaseModel):
     max_tokens: int = Field(default=4000, ge=256, le=32000)
     include_sources: bool = True
     output_mode: str = Field(
-        default="standard", pattern="^(compact|standard|detailed|evidence_only)$"
+        default="standard", pattern="^(compact|standard|detailed|evidence_only|agent)$"
     )
     include_debug: bool = False
 

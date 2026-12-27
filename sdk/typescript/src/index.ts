@@ -28,6 +28,8 @@ export interface ContextSearchResponse {
 
 export interface RecordMemoryOptions {
   projectId: string;
+  title?: string;
+  taskId?: string;
   content: string;
   memoryType?: "episodic" | "semantic" | "decision" | "issue" | "task";
   sessionId?: string;
@@ -81,6 +83,21 @@ export class ContextClient {
     });
   }
 
+  /** The short answer an agent gets: the best records, whole, and how well they match. */
+  async ask(projectId: string, query: string, maxTokens = 1500): Promise<Record<string, unknown>> {
+    return this.request("POST", "/v1/search", {
+      project_id: projectId,
+      query,
+      max_tokens: maxTokens,
+      output_mode: "agent",
+    });
+  }
+
+  /** What a newcomer needs first: work in progress, latest decisions, rules and problems. */
+  async getBrief(projectId: string, maxTokens = 1500): Promise<Record<string, unknown>> {
+    return this.request("GET", `/v1/projects/${projectId}/brief?max_tokens=${maxTokens}`);
+  }
+
   async getProjectContext(projectId: string, refresh = false): Promise<Record<string, unknown>> {
     return this.request("GET", `/v1/projects/${projectId}/snapshot?refresh=${refresh}`);
   }
@@ -103,6 +120,8 @@ export class ContextClient {
         project_id: opts.projectId,
         session_id: opts.sessionId,
         memory_type: opts.memoryType ?? "semantic",
+        title: opts.title,
+        task_id: opts.taskId,
         content: opts.content,
         evidence: opts.evidence ?? [],
         metadata: opts.metadata ?? {},
@@ -113,13 +132,52 @@ export class ContextClient {
 
   async updateMemory(
     memoryId: string,
-    opts: { operation: string; replacementContent?: string; reason?: string }
+    opts: { operation: string; replacementContent?: string; title?: string; reason?: string }
   ): Promise<Record<string, unknown>> {
     return this.request("PATCH", `/v1/memory/${memoryId}`, {
       operation: opts.operation,
       replacement_content: opts.replacementContent,
+      title: opts.title,
       reason: opts.reason ?? "",
     });
+  }
+
+  /** filters: q, kind, status (live, approved, review, retired), sort, limit, offset. */
+  async listRecords(projectId: string, filters: Record<string, string> = {}): Promise<Record<string, unknown>> {
+    return this.request("GET", `/v1/records?${new URLSearchParams({ project_id: projectId, ...filters })}`);
+  }
+
+  async getRecord(recordId: string): Promise<Record<string, unknown>> {
+    return this.request("GET", `/v1/records/${recordId}`);
+  }
+
+  /** filters: kind, author, flagged, limit, offset. */
+  async reviewQueue(projectId: string, filters: Record<string, string> = {}): Promise<Record<string, unknown>> {
+    return this.request("GET", `/v1/review?${new URLSearchParams({ project_id: projectId, ...filters })}`);
+  }
+
+  /** Approve or reject many records at once. Needs an admin key. */
+  async review(ids: string[], operation: "approve" | "reject", reason = ""): Promise<Record<string, unknown>> {
+    return this.request("POST", "/v1/review", { ids, operation, reason });
+  }
+
+  async listTasks(projectId: string, status = "open"): Promise<Array<Record<string, unknown>>> {
+    return this.request("GET", `/v1/tasks?${new URLSearchParams({ project_id: projectId, status })}`);
+  }
+
+  /** fields: goal, scope, steps, refs. */
+  async createTask(projectId: string, title: string, fields: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return this.request("POST", "/v1/tasks", { project_id: projectId, title, ...fields });
+  }
+
+  /** Everything needed to take the task over. */
+  async getTask(taskId: string): Promise<Record<string, unknown>> {
+    return this.request("GET", `/v1/tasks/${taskId}`);
+  }
+
+  /** changes: status, step_updates, add_steps, note, kind, resolve_blockers, refs. */
+  async updateTask(taskId: string, changes: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request("PATCH", `/v1/tasks/${taskId}`, changes);
   }
 
   async getSessions(projectId: string, sessionId?: string): Promise<Array<Record<string, unknown>>> {

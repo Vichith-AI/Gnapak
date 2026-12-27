@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 import pytest
 from httpx import AsyncClient
 
@@ -10,6 +12,30 @@ async def test_health_endpoint(api_client: AsyncClient):
     assert body["status"] == "ok"
     assert body["database"] == "ok"
     assert body["redis"] == "ok"
+
+
+@pytest.mark.parametrize("dependency", ["database", "redis"])
+async def test_health_refuses_readiness_when_dependency_is_down(api_client, monkeypatch, dependency):
+    from apps.api.routes import health
+
+    if dependency == "database":
+        @asynccontextmanager
+        async def unavailable(**kwargs):
+            raise ConnectionError("database unavailable")
+            yield
+
+        monkeypatch.setattr(health, "system_session", unavailable)
+    else:
+        class UnavailableRedis:
+            async def ping(self):
+                raise ConnectionError("redis unavailable")
+
+        monkeypatch.setattr(health, "get_redis", lambda: UnavailableRedis())
+
+    response = await api_client.get("/health")
+    assert response.status_code == 503
+    assert response.json()["status"] == "degraded"
+    assert response.json()[dependency] == "error"
 
 
 @pytest.mark.asyncio

@@ -4,8 +4,9 @@ Sets Gnapak up beside an existing app on one Ubuntu Lightsail server, reached on
 Cloudflare Tunnel at `gnapak.vichith.in`. Database, sign-in and files: PostgreSQL on the server,
 Gnapak's own accounts, and AWS S3.
 
-**Tested:** the database commands, migrations, account script, production settings and the
-single-domain web build, all on a development machine. **Not tested:** this sequence on a real
+**Tested:** fresh migrations, limited runtime credentials, account login, API/MCP/separate worker,
+production console with local single-domain routing, interruption recovery and backup/restore.
+See [LOCAL_DEPLOYMENT_VALIDATION.md](LOCAL_DEPLOYMENT_VALIDATION.md). **Not tested:** this sequence on a real
 Lightsail server. Stop at the first step that behaves differently and check before going on.
 
 Each block runs on the server over SSH unless it says otherwise.
@@ -190,7 +191,7 @@ sudo cp infrastructure/deploy/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now gnapak-api gnapak-mcp gnapak-worker gnapak-web
 systemctl --no-pager status 'gnapak-*'
-curl -s http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/health
 curl -sI http://127.0.0.1:3001 | head -1
 ```
 

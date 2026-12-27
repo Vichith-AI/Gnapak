@@ -2,10 +2,10 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, or_, select, text
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.exceptions import NotFoundError
+from backend.core.exceptions import ConflictError, NotFoundError, ValidationError
 from backend.database.models import (
     Decision,
     Entity,
@@ -17,6 +17,8 @@ from backend.database.models import (
 )
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session
 from backend.modules.snapshots.service import build_project_snapshot
+from backend.modules.knowledge.graph import sources_for, supported_relationship
+from backend.providers.extraction.relationships import canonical_name
 
 
 async def get_entity_context(
@@ -28,32 +30,7 @@ async def get_entity_context(
     entity_ref: str,
 ) -> dict[str, Any]:
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
-    entity: Entity | None = None
-    try:
-        eid = UUID(entity_ref)
-        entity = await session.scalar(
-            select(Entity).where(Entity.id == eid, Entity.project_id == project_id)
-        )
-    except ValueError:
-        pass
-
-    if entity is None:
-        norm = entity_ref.strip().lower()
-        entity = await session.scalar(
-            select(Entity)
-            .where(
-                Entity.project_id == project_id,
-                or_(
-                    Entity.normalized_name == norm,
-                    Entity.canonical_name.ilike(f"%{entity_ref.strip()}%"),
-                    cast(Entity.aliases, String).ilike(f"%{entity_ref.strip()}%"),
-                ),
-            )
-            .limit(1)
-        )
-
-    if entity is None:
-        raise NotFoundError(f"Entity '{entity_ref}' not found in project")
+    entity = await _find_entity(session, project_id, entity_ref)
 
     facts = (
         await session.scalars(
@@ -62,6 +39,7 @@ async def get_entity_context(
                 Fact.project_id == project_id,
                 Fact.subject_entity_id == entity.id,
                 Fact.status.not_in(["retracted", "rejected"]),
+                Fact.valid_to.is_(None),
             )
             .order_by(Fact.transaction_at.desc())
             .limit(30)
@@ -73,11 +51,14 @@ async def get_entity_context(
             select(Relationship).where(
                 Relationship.project_id == project_id,
                 Relationship.valid_to.is_(None),
+                supported_relationship(),
                 or_(
                     Relationship.source_entity_id == entity.id,
                     Relationship.target_entity_id == entity.id,
                 ),
             )
+            .order_by(Relationship.confidence.desc())
+            .limit(60)
         )
     ).all()
     neighbor_ids = {r.source_entity_id for r in rels} | {r.target_entity_id for r in rels}
@@ -86,6 +67,7 @@ async def get_entity_context(
         n_rows = (await session.scalars(select(Entity).where(Entity.id.in_(list(neighbor_ids))))).all()
         neighbors = {n.id: n.canonical_name for n in n_rows}
 
+    evidence = await sources_for(session, [r.id for r in rels])
     return {
         "entity": {
             "id": str(entity.id),
@@ -115,6 +97,7 @@ async def get_entity_context(
                 "target": neighbors.get(r.target_entity_id, str(r.target_entity_id)),
                 "description": r.description,
                 "status": r.status,
+                "sources": evidence.get(r.id, []),
             }
             for r in rels
         ],
@@ -187,6 +170,34 @@ async def get_project_decisions(
     ]
 
 
+async def _find_entity(session: AsyncSession, project_id: UUID, ref: str) -> Entity:
+    """By id, exact name or alias first; a partial match only when nothing is exact."""
+    name = canonical_name(ref)
+    if not name:
+        raise ValidationError("Give the name of a tool, service or part of the project")
+    try:
+        row = await session.scalar(select(Entity).where(Entity.id == UUID(name), Entity.project_id == project_id))
+        if row is not None:
+            return row
+    except ValueError:
+        pass
+    like = "%" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    exact = await session.scalar(select(Entity).where(
+        Entity.project_id == project_id, Entity.normalized_name == name.casefold()))
+    if exact is not None:
+        return exact
+    aliases = func.jsonb_array_elements_text(Entity.aliases).table_valued("value").alias("entity_alias")
+    alias_match = select(aliases.c.value).where(func.lower(aliases.c.value) == name.casefold()).exists()
+    for condition in (alias_match, Entity.canonical_name.ilike(like, escape="\\")):
+        rows = (await session.scalars(select(Entity).where(Entity.project_id == project_id, condition)
+                                     .order_by(Entity.canonical_name).limit(2))).all()
+        if len(rows) > 1:
+            raise ConflictError(f"More than one entity matches '{ref}'. Use the full name or id.")
+        if rows:
+            return rows[0]
+    raise NotFoundError(f"Nothing called '{name}' in this project. Try search_context with a plain question.")
+
+
 async def get_related_graph_context(
     session: AsyncSession,
     *,
@@ -196,122 +207,57 @@ async def get_related_graph_context(
     entity_ref: str,
     depth: int = 2,
     relation_types: list[str] | None = None,
+    limit: int = 100,
 ) -> dict[str, Any]:
+    """Walk outwards one hop at a time, so a large graph costs a few small queries."""
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
     depth = max(1, min(depth, 4))
-
-    seed = await session.scalar(
-        select(Entity)
-        .where(
-            Entity.project_id == project_id,
-            or_(
-                Entity.normalized_name == entity_ref.strip().lower(),
-                Entity.canonical_name.ilike(f"%{entity_ref.strip()}%"),
-            ),
+    seed = await _find_entity(session, project_id, entity_ref)
+    seen, frontier = {seed.id}, {seed.id}
+    edges: dict[UUID, tuple[Relationship, int]] = {}
+    for hop in range(1, depth + 1):
+        if not frontier or len(edges) >= limit:
+            break
+        stmt = select(Relationship).where(
+            Relationship.project_id == project_id,
+            Relationship.valid_to.is_(None),
+            Relationship.status.not_in(["rejected", "retracted"]),
+            supported_relationship(),
+            or_(Relationship.source_entity_id.in_(frontier), Relationship.target_entity_id.in_(frontier)),
         )
-        .limit(1)
-    )
-    if seed is None:
-        raise NotFoundError(f"Seed entity '{entity_ref}' not found")
-
-    sql = text(
-        """
-        WITH RECURSIVE graph_walk AS (
-            SELECT
-                r.id AS rel_id,
-                r.source_entity_id,
-                r.target_entity_id,
-                r.relation_type,
-                r.description,
-                r.confidence,
-                r.status,
-                1 AS hop
-            FROM relationships r
-            WHERE r.workspace_id = :wid
-              AND r.project_id = :pid
-              AND r.valid_to IS NULL
-              AND (r.source_entity_id = :seed_id OR r.target_entity_id = :seed_id)
-            UNION ALL
-            SELECT
-                r.id AS rel_id,
-                r.source_entity_id,
-                r.target_entity_id,
-                r.relation_type,
-                r.description,
-                r.confidence,
-                r.status,
-                gw.hop + 1
-            FROM relationships r
-            JOIN graph_walk gw
-              ON r.source_entity_id = gw.target_entity_id
-              OR r.target_entity_id = gw.source_entity_id
-            WHERE gw.hop < :max_depth
-              AND r.workspace_id = :wid
-              AND r.project_id = :pid
-              AND r.valid_to IS NULL
-        )
-        SELECT DISTINCT ON (rel_id)
-            gw.rel_id,
-            es.id AS source_id,
-            es.canonical_name AS source_name,
-            es.entity_type AS source_type,
-            gw.relation_type,
-            et.id AS target_id,
-            et.canonical_name AS target_name,
-            et.entity_type AS target_type,
-            gw.description,
-            gw.confidence,
-            gw.hop
-        FROM graph_walk gw
-        JOIN entities es ON es.id = gw.source_entity_id
-        JOIN entities et ON et.id = gw.target_entity_id
-        ORDER BY rel_id, hop ASC
-        LIMIT 100
-        """
-    )
-    rows = (
-        await session.execute(
-            sql,
-            {"wid": workspace_id, "pid": project_id, "seed_id": seed.id, "max_depth": depth},
-        )
-    ).all()
-
-    nodes: dict[str, dict[str, Any]] = {
-        str(seed.id): {
-            "id": str(seed.id),
-            "name": seed.canonical_name,
-            "entity_type": seed.entity_type,
-        }
-    }
-    edges: list[dict[str, Any]] = []
-    for r in rows:
-        if relation_types and r.relation_type not in relation_types:
-            continue
-        nodes[str(r.source_id)] = {
-            "id": str(r.source_id),
-            "name": r.source_name,
-            "entity_type": r.source_type,
-        }
-        nodes[str(r.target_id)] = {
-            "id": str(r.target_id),
-            "name": r.target_name,
-            "entity_type": r.target_type,
-        }
-        edges.append(
+        if relation_types:
+            stmt = stmt.where(Relationship.relation_type.in_(relation_types))
+        if edges:
+            stmt = stmt.where(Relationship.id.not_in(list(edges)))
+        rows = (await session.scalars(stmt.order_by(Relationship.confidence.desc()).limit(limit - len(edges)))).all()
+        reached: set[UUID] = set()
+        for rel in rows:
+            edges[rel.id] = (rel, hop)
+            reached |= {rel.source_entity_id, rel.target_entity_id}
+        frontier = reached - seen
+        seen |= reached
+    names = {e.id: e for e in await session.scalars(select(Entity).where(Entity.id.in_(seen)))}
+    evidence = await sources_for(session, list(edges))
+    return {
+        "seed": seed.canonical_name,
+        "depth": depth,
+        "nodes": [{"id": str(e.id), "name": e.canonical_name, "entity_type": e.entity_type} for e in names.values()],
+        "edges": [
             {
-                "id": str(r.rel_id),
-                "source_id": str(r.source_id),
-                "source_name": r.source_name,
-                "relation_type": r.relation_type,
-                "target_id": str(r.target_id),
-                "target_name": r.target_name,
-                "description": r.description,
-                "confidence": float(r.confidence),
-                "hop": int(r.hop),
+                "id": str(rel.id),
+                "source_id": str(rel.source_entity_id),
+                "source_name": names[rel.source_entity_id].canonical_name,
+                "relation_type": rel.relation_type,
+                "target_id": str(rel.target_entity_id),
+                "target_name": names[rel.target_entity_id].canonical_name,
+                "description": rel.description,
+                "confidence": float(rel.confidence),
+                "hop": hop,
+                "sources": evidence.get(rel.id, []),
             }
-        )
-
-    return {"seed": seed.canonical_name, "depth": depth, "nodes": list(nodes.values()), "edges": edges}
+            for rel, hop in edges.values()
+        ],
+    }
 
 
 async def get_project_graph(
@@ -324,51 +270,53 @@ async def get_project_graph(
     limit: int = 120,
 ) -> dict[str, Any]:
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="read")
-    e_stmt = select(Entity).where(Entity.workspace_id == workspace_id, Entity.project_id == project_id)
+    eligible = select(Entity.id).where(Entity.workspace_id == workspace_id, Entity.project_id == project_id,
+                                       Entity.status.not_in(["superseded", "rejected", "retracted"]))
     if entity_type:
-        e_stmt = e_stmt.where(Entity.entity_type == entity_type)
-    entities = (await session.scalars(e_stmt.order_by(Entity.updated_at.desc()).limit(limit))).all()
-    e_ids = {e.id for e in entities}
-
-    rels = (
-        await session.scalars(
-            select(Relationship)
-            .where(
-                Relationship.workspace_id == workspace_id,
-                Relationship.project_id == project_id,
-                Relationship.valid_to.is_(None),
-            )
-            .limit(limit * 2)
-        )
-    ).all()
-
+        eligible = eligible.where(Entity.entity_type == entity_type)
+    candidates = list(await session.scalars(
+        select(Relationship).where(
+            Relationship.workspace_id == workspace_id, Relationship.project_id == project_id,
+            supported_relationship(), Relationship.source_entity_id.in_(eligible),
+            Relationship.target_entity_id.in_(eligible),
+        ).order_by(Relationship.confidence.desc(), Relationship.id).limit(limit * 2 + 1)
+    ))
+    # Keep endpoints together; a page of recently mentioned entities used to hide
+    # the older, connected parts of the graph.
+    ids: set[UUID] = set()
+    rels = []
+    omitted = False
+    for rel in candidates[:limit * 2]:
+        endpoints = {rel.source_entity_id, rel.target_entity_id}
+        if len(ids | endpoints) > limit:
+            omitted = True
+            continue
+        ids |= endpoints
+        rels.append(rel)
+    connected = list(await session.scalars(select(Entity).where(Entity.id.in_(ids)))) if ids else []
+    extra = list(await session.scalars(
+        select(Entity).where(Entity.id.in_(eligible), Entity.id.not_in(ids))
+        .order_by(Entity.normalized_name, Entity.id).limit(limit - len(ids))
+    )) if len(ids) < limit else []
+    entities = sorted([*connected, *extra], key=lambda e: (e.normalized_name, str(e.id)))
+    evidence = await sources_for(session, [r.id for r in rels])
+    total = await session.scalar(select(func.count()).select_from(eligible.subquery())) or 0
     return {
         "nodes": [
-            {
-                "id": str(e.id),
-                "name": e.canonical_name,
-                "entity_type": e.entity_type,
-                "aliases": e.aliases,
-                "summary": e.summary,
-                "status": e.status,
-                "confidence": e.confidence,
-            }
+            {"id": str(e.id), "name": e.canonical_name, "entity_type": e.entity_type,
+             "aliases": e.aliases, "summary": e.summary, "status": e.status, "confidence": e.confidence}
             for e in entities
         ],
         "edges": [
-            {
-                "id": str(r.id),
-                "source_id": str(r.source_entity_id),
-                "target_id": str(r.target_entity_id),
-                "relation_type": r.relation_type,
-                "description": r.description,
-                "confidence": r.confidence,
-                "status": r.status,
-            }
+            {"id": str(r.id), "source_id": str(r.source_entity_id), "target_id": str(r.target_entity_id),
+             "relation_type": r.relation_type, "description": r.description,
+             "confidence": r.confidence, "status": r.status, "sources": evidence.get(r.id, [])}
             for r in rels
-            if r.source_entity_id in e_ids and r.target_entity_id in e_ids
         ],
+        "truncated": omitted or len(candidates) > limit * 2 or total > len(entities),
+        "total_entities": total,
     }
+
 
 
 async def consolidate_project_memory(

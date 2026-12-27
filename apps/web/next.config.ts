@@ -3,6 +3,21 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // Old addresses keep working
+  async redirects() {
+    const moved = {
+      "/explore": "/knowledge",
+      "/memory": "/review",
+      "/playground": "/ask",
+      "/graph": "/map",
+      "/connect": "/settings/agents",
+      "/projects": "/settings",
+      "/workspaces": "/settings/people",
+      "/analytics": "/settings/usage",
+      "/account": "/settings/account",
+    };
+    return Object.entries(moved).map(([source, destination]) => ({ source, destination, permanent: false }));
+  },
   async headers() {
     return [
       {

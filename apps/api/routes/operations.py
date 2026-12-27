@@ -1,8 +1,9 @@
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from apps.api.deps import get_current_principal, get_request_id, resolve_workspace_id
 from apps.api.schemas import ApiEnvelope, ResponseMeta
@@ -118,11 +119,30 @@ async def get_usage_analytics(
                 .limit(15)
             )
         ).all()
+        # Questions nobody could answer: the best list of what to write down next
+        weak = (
+            await session.execute(
+                select(RetrievalLog.query, func.max(RetrievalLog.created_at), func.count())
+                .where(
+                    RetrievalLog.workspace_id == workspace_id,
+                    RetrievalLog.query_plan["match"].astext == "weak",
+                    RetrievalLog.created_at >= datetime.now(UTC) - timedelta(days=30),
+                    *([RetrievalLog.project_id == project_id] if project_id else []),
+                )
+                .group_by(RetrievalLog.query)
+                .order_by(func.max(RetrievalLog.created_at).desc())
+                .limit(20)
+            )
+        ).all()
+        analytics["unanswered"] = [
+            {"query": q[:300], "last_asked": at.isoformat(), "times": times} for q, at, times in weak
+        ]
         analytics["recent_queries"] = [
             {
                 "id": str(r.id),
                 "query": r.query,
                 "channel": r.channel,
+                "match": (r.query_plan or {}).get("match"),
                 "total_latency_ms": r.total_latency_ms,
                 "tokens_returned": r.tokens_returned,
                 "created_at": r.created_at.isoformat(),

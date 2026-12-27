@@ -8,6 +8,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from backend.core.config import get_settings
+from backend.providers.extraction.relationships import canonical_name, denied_links, explicit_links
 
 
 class ExtractedEntity(BaseModel):
@@ -49,6 +50,24 @@ class ExtractionBundle(BaseModel):
     facts: list[ExtractedFact] = Field(default_factory=list)
     decisions: list[ExtractedDecision] = Field(default_factory=list)
     relationships: list[ExtractedRelationship] = Field(default_factory=list)
+    denied_relationships: list[ExtractedRelationship] = Field(default_factory=list)
+
+
+def ground_relationships(bundle: ExtractionBundle, text: str) -> ExtractionBundle:
+    """Graph edges use literal current clauses even when facts come from a model.
+
+    Model-proposed links cannot become evidence for themselves. Preserve the model's
+    facts/decisions and entity descriptions, but derive links and denials from source text.
+    """
+    entities = {canonical_name(e.name).casefold(): e.model_copy(update={"name": canonical_name(e.name)}) for e in bundle.entities}
+    positive, negative = [], []
+    for output, links in ((positive, explicit_links(text)), (negative, denied_links(text))):
+        for link in links:
+            for name in (link.source, link.target):
+                entities.setdefault(name.casefold(), ExtractedEntity(name=name))
+            output.append(ExtractedRelationship(source_entity=link.source, target_entity=link.target,
+                          relation_type=link.relation, description=link.excerpt, confidence=0.78))
+    return bundle.model_copy(update={"entities": list(entities.values()), "relationships": positive, "denied_relationships": negative})
 
 
 class ExtractionProvider(ABC):
@@ -70,27 +89,11 @@ _DECISION_PAT = re.compile(
     r"(?:^|\n)(?:#+\s*)?(?:Decision|ADR[-\s]*\d*|We decided to|Chosen approach|Architecture Decision)\s*[:\-–]?\s*(.+)",
     re.IGNORECASE,
 )
-_RELATION_PAT = re.compile(
-    r"\b([A-Z][A-Za-z0-9_\-]+(?:\s+[A-Z][A-Za-z0-9_\-]+){0,2})\s+"
-    r"(uses|depends on|implements|replaces|connects to|powered by|runs on)\s+"
-    r"([A-Z][A-Za-z0-9_\-]+(?:\s+[A-Z][A-Za-z0-9_\-]+){0,2})\b"
-)
 _TECH_ENTITY_PAT = re.compile(
     r"\b(PostgreSQL|pgvector|Redis|FastAPI|Next\.js|Docker|AWS S3|S3|Cloudflare|"
     r"BGE-M3|Jina|Docling|Tree-sitter|MCP|Chithra|Vichith|VSE|Drishti Flow|"
     r"Dramatiq|Celery|OpenTelemetry|SQLAlchemy|Alembic|PyTorch|Python|TypeScript)\b"
 )
-
-_REL_MAP = {
-    "uses": "USES",
-    "depends on": "DEPENDS_ON",
-    "implements": "IMPLEMENTS",
-    "replaces": "REPLACES",
-    "connects to": "CONNECTS_TO",
-    "powered by": "USES",
-    "runs on": "USES",
-}
-
 
 class HeuristicExtractionProvider(ExtractionProvider):
     """Deterministic schema-constrained extractor using linguistic & structural rules.
@@ -124,19 +127,18 @@ class HeuristicExtractionProvider(ExtractionProvider):
                 entities_map[key] = ExtractedEntity(name=name, entity_type=etype)
 
         # 2. Detect explicit relationships
-        for m in _RELATION_PAT.finditer(text):
-            src, verb, tgt = m.group(1).strip(), m.group(2).lower(), m.group(3).strip()
-            if src.lower() == tgt.lower():
-                continue
+        denied: list[ExtractedRelationship] = []
+        for link, output in [*[(l, relationships) for l in explicit_links(text)], *[(l, denied) for l in denied_links(text)]]:
+            src, tgt = link.source, link.target
             for n in (src, tgt):
                 if n.lower() not in entities_map:
                     entities_map[n.lower()] = ExtractedEntity(name=n, entity_type="component")
-            relationships.append(
+            output.append(
                 ExtractedRelationship(
                     source_entity=src,
                     target_entity=tgt,
-                    relation_type=_REL_MAP.get(verb, "CONNECTS_TO"),
-                    description=m.group(0).strip(),
+                    relation_type=link.relation,
+                    description=link.excerpt,
                     confidence=0.78,
                 )
             )
@@ -151,7 +153,7 @@ class HeuristicExtractionProvider(ExtractionProvider):
                     title=line[:180],
                     topic=context_hint or "architecture",
                     summary=line,
-                    rationale="Extracted from source document decision statement.",
+                    rationale="",
                     excerpt=m.group(0).strip()[:400],
                 )
             )
@@ -186,10 +188,11 @@ class HeuristicExtractionProvider(ExtractionProvider):
             )
 
         return ExtractionBundle(
-            entities=list(entities_map.values()),
+            entities=list({canonical_name(e.name).casefold(): e.model_copy(update={"name": canonical_name(e.name)}) for e in entities_map.values()}.values()),
             facts=facts,
             decisions=decisions,
             relationships=relationships,
+            denied_relationships=denied,
         )
 
     async def summarize(self, text: str, *, max_sentences: int = 3) -> str:

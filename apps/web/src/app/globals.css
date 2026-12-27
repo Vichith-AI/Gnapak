@@ -9,12 +9,12 @@
   --color-night: #050505;
   --color-surface: #141617;
   --color-raised: #1b1e1f;
-  --color-line: #1f2223;
+  --color-line: #232728;
   --color-well: #0b0c0d;
   --color-ink: #f5f6f5;
   --color-soft: #d3d6d6;
   --color-muted: #a7acad;
-  --color-faint: #6f7678;
+  --color-faint: #868d8f;
   --color-accent: #35c7b2;
 
   --radius-control: 12px;
@@ -52,7 +52,7 @@ body {
 
 .field {
   border: 1px solid var(--color-line);
-  background: var(--color-surface);
+  background-color: var(--color-surface);
   color: var(--color-ink);
   border-radius: var(--radius-control);
   outline: none;
@@ -66,10 +66,45 @@ body {
 }
 /* fields inside a tile sit one step darker */
 .tile .field {
-  background: var(--color-well);
+  background-color: var(--color-well);
 }
 select.field option {
   background: var(--color-surface);
+}
+
+select.field {
+  appearance: none;
+  padding-right: 2.1rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23868d8f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.field:focus-visible {
+  outline: none;
+}
+
+/* text people read, not scan */
+@utility reading {
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--color-soft);
+  max-width: 68ch;
+  overflow-wrap: anywhere;
+  & > * + * { margin-top: 0.85em; }
+  & h2, & h3 { font-weight: 600; color: var(--color-ink); margin-top: 1.5em; }
+  & ul { list-style: disc; padding-left: 1.25em; }
+  & ol { list-style: decimal; padding-left: 1.5em; }
+  & li + li { margin-top: 0.35em; }
+  & li::marker { color: var(--color-faint); }
+  & code { font-family: var(--font-mono); font-size: 0.87em; background: var(--color-well); border-radius: 6px; padding: 0.12em 0.36em; }
+  & pre { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; background: var(--color-well); border-radius: 12px; padding: 14px 16px; overflow-x: auto; white-space: pre; }
+  & a { color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--color-faint); }
+  & strong { color: var(--color-ink); font-weight: 600; }
 }
 
 .rise {

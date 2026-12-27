@@ -160,7 +160,7 @@ async def test_keyword_search_finds_hyphenated_names_and_rejects_bad_filters(api
     await env.upload(env.alpha, "m.md", b"# Models\nWe embed with bge-m3 in a multi-tenant service.")
     for query in ("bge-m3", "multi-tenant"):
         data = (await env.search(env.alpha, query, include_debug=True)).json()["data"]
-        assert data["debug"]["candidate_counts"]["sparse"] >= 1, query
+        assert data["debug"]["candidate_counts"]["files"] >= 1, query
     bad = await env.search(env.alpha, "x", filters={"document_ids": ["nope"]})
     assert bad.status_code == 422
 

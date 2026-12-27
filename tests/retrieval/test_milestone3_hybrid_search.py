@@ -79,10 +79,10 @@ It uses BGE-M3 prompt conditioning and generates 4K keyframes for the motion gra
     assert body["intent"] == "decision_lookup"
     assert len(body["citations"]) >= 1
     assert any("vse_arch.md" == c.get("filename") for c in body["citations"] if c.get("filename"))
-    assert body["debug"]["candidate_counts"]["dense"] >= 1
-    assert body["debug"]["candidate_counts"]["sparse"] >= 1
-    assert body["debug"]["candidate_counts"]["temporal"] >= 1
-    assert body["debug"]["candidate_counts"]["graph"] >= 1
+    counts = body["debug"]["candidate_counts"]
+    assert counts["files"] >= 1
+    assert counts["links"] >= 1
+    assert counts.get("facts", 0) + counts.get("decisions", 0) >= 1
     assert body["tokens_used"] <= 3500
 
     # 2. Evidence-only mode

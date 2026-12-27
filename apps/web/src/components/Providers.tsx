@@ -1,11 +1,14 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import React, { createContext, Suspense, useContext, useEffect, useState } from "react";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  SIGNED_OUT_EVENT,
   apiFetch,
+  getStoredProjectId,
   getStoredToken,
   getStoredWorkspaceId,
+  setStoredProjectId,
   setStoredToken,
   setStoredWorkspaceId,
 } from "@/lib/api";
@@ -34,6 +37,9 @@ interface AuthCtx {
   setProjectId: (id: string) => void;
   workspaces: Workspace[];
   projects: Project[];
+  loading: boolean;
+  canEdit: boolean;
+  canManage: boolean;
   logout: () => void;
   refreshAll: () => void;
 }
@@ -46,7 +52,7 @@ export function useAppContext(): AuthCtx {
   return ctx;
 }
 
-function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, wsId: string | null) => void }) {
+function AuthGate({ expired, onAuthenticated }: { expired: boolean; onAuthenticated: (token: string, wsId: string | null) => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -89,7 +95,9 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, wsId: 
         <div className="rise mx-auto w-full max-w-sm">
           <h1 className="display stop text-4xl">{mode === "login" ? "Log in to Gnapak" : "Create your account"}</h1>
           <p className="mb-7 mt-3 text-sm text-muted">
-            {mode === "login"
+            {expired
+              ? "Your sign-in ran out. Sign in again to carry on where you were."
+              : mode === "login"
               ? "Welcome back. Your memory is where you left it."
               : "You get a private workspace of your own."}
           </p>
@@ -170,13 +178,27 @@ function MemoryLineArt() {
 function ContextInner({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [workspaceId, setWorkspaceIdState] = useState<string | null>(null);
-  const [projectId, setProjectId] = useState<string | null>(null);
+  const [projectId, setProjectState] = useState<string | null>(null);
+  const setProjectId = (id: string | null) => {
+    setStoredProjectId(id);
+    setProjectState(id);
+  };
   const [ready, setReady] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const qc = useQueryClient();
 
   useEffect(() => {
     setToken(getStoredToken());
     setWorkspaceIdState(getStoredWorkspaceId());
+    setProjectState(getStoredProjectId());
     setReady(true);
+    const onSignedOut = () => {
+      setStoredToken(null);
+      setToken(null);
+      setExpired(true);
+    };
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
   }, []);
 
   const wsQuery = useQuery({
@@ -188,7 +210,7 @@ function ContextInner({ children }: { children: React.ReactNode }) {
   const workspaces = wsQuery.data || [];
 
   useEffect(() => {
-    if (!workspaceId && workspaces.length > 0) {
+    if (workspaces.length > 0 && !workspaces.some((w) => w.id === workspaceId)) {
       setWorkspaceIdState(workspaces[0].id);
       setStoredWorkspaceId(workspaces[0].id);
     }
@@ -201,20 +223,27 @@ function ContextInner({ children }: { children: React.ReactNode }) {
   });
 
   const projects = projQuery.data || [];
+  const loaded = projQuery.isSuccess && !projQuery.isFetching; // a project made a moment ago may not be listed yet
 
   useEffect(() => {
+    if (!loaded) return;
     if (projects.length > 0 && (!projectId || !projects.some((p) => p.id === projectId))) {
       setProjectId(projects[0].id);
-    } else if (projects.length === 0) {
+    } else if (projects.length === 0 && projectId) {
       setProjectId(null);
     }
-  }, [projects, projectId]);
+  }, [loaded, projects, projectId]);
+
+  const role = workspaces.find((w) => w.id === workspaceId)?.role;
 
   if (!ready) return null;
   if (!token) {
     return (
       <AuthGate
+        expired={expired}
         onAuthenticated={(newTok, ws) => {
+          qc.clear();
+          setExpired(false);
           setStoredToken(newTok);
           setToken(newTok);
           if (ws) {
@@ -240,7 +269,12 @@ function ContextInner({ children }: { children: React.ReactNode }) {
         setProjectId,
         workspaces,
         projects,
+        loading: wsQuery.isLoading || projQuery.isLoading,
+        canEdit: role !== "viewer",
+        canManage: role === "owner" || role === "admin",
         logout: () => {
+          qc.clear();
+          setExpired(false);
           setStoredToken(null);
           setStoredWorkspaceId(null);
           setToken(null);
@@ -259,10 +293,12 @@ function ContextInner({ children }: { children: React.ReactNode }) {
 }
 
 export function Providers({ children }: { children: React.ReactNode }) {
-  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1 } } }));
+  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 10_000 } } }));
   return (
     <QueryClientProvider client={qc}>
-      <ContextInner>{children}</ContextInner>
+      <Suspense>
+        <ContextInner>{children}</ContextInner>
+      </Suspense>
     </QueryClientProvider>
   );
 }

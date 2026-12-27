@@ -177,7 +177,8 @@ class Chunk(Base, UUIDPrimaryKeyMixin, CreatedAtMixin):
 
     __table_args__ = (
         Index("ix_chunks_ws_proj_ver", "workspace_id", "project_id", "document_version_id"),
-        Index("ix_chunks_search_tsv", "search_tsv", postgresql_using="gin"),
+        Index("ix_chunks_project_words", "project_id", "search_tsv", postgresql_using="gin"),
+        Index("ix_chunks_project_id", "project_id", "id"),
     )
 
 

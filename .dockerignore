@@ -1,8 +1,14 @@
+.git
 .env
 .env.*
-.git
+**/.env
+**/.env.*
 .venv
-storage
-**/__pycache__
 **/node_modules
 **/.next
+**/__pycache__
+.pytest_cache
+storage
+data
+tmp
+*.log

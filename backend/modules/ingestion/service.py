@@ -29,7 +29,7 @@ from backend.modules.ingestion.parsers import parse_document
 from backend.modules.security.service import AuthPrincipal, authorize_project_in_session, record_audit_log
 from backend.modules.snapshots.service import invalidate_snapshot, lock_project
 from backend.providers.embeddings.service import get_embedding_provider
-from backend.providers.extraction.service import get_extraction_provider
+from backend.providers.extraction.service import get_extraction_provider, ground_relationships
 from backend.providers.storage.service import get_storage_provider
 
 logger = get_logger(__name__)
@@ -404,7 +404,10 @@ async def _upsert_entity(
     entity_type: str,
     summary: str = "",
 ) -> Entity:
-    norm = name.strip().lower()
+    from backend.providers.extraction.relationships import canonical_name
+
+    name = canonical_name(name)
+    norm = name.casefold()
     existing = await session.scalar(
         select(Entity).where(
             Entity.project_id == project_id,
@@ -608,7 +611,7 @@ async def process_document_version(
 
     for chunk in extractable[:limit]:
         hint = " > ".join(chunk.heading_path) if chunk.heading_path else doc.title
-        bundle = await extractor.extract_knowledge(chunk.content, context_hint=hint)
+        bundle = ground_relationships(await extractor.extract_knowledge(chunk.content, context_hint=hint), chunk.content)
 
         entity_lookup: dict[str, Entity] = {}
         for ent in bundle.entities:
@@ -713,7 +716,7 @@ async def process_document_version(
             )
             extracted_decisions += 1
 
-        for rel in bundle.relationships:
+        for rel, stance in [*[(r, "supporting") for r in bundle.relationships], *[(r, "contradicting") for r in bundle.denied_relationships]]:
             src_ent = entity_lookup.get(rel.source_entity.lower()) or await _upsert_entity(
                 session,
                 workspace_id=workspace_id,
@@ -737,7 +740,7 @@ async def process_document_version(
                         KnowledgeEvidence(
                             workspace_id=workspace_id, project_id=doc.project_id,
                             knowledge_type="relationship", knowledge_id=same.id, chunk_id=chunk.id,
-                            evidence_type="document_excerpt", stance="supporting",
+                            evidence_type="document_excerpt", stance=stance,
                             excerpt=rel.description or chunk.content[:300], confidence=0.8,
                         )
                     )
@@ -765,8 +768,8 @@ async def process_document_version(
                     knowledge_id=rel_row.id,
                     chunk_id=chunk.id,
                     evidence_type="document_excerpt",
-                    stance="supporting",
-                    excerpt=rel.description or chunk.content[:300],
+                    stance=stance,
+                    excerpt=rel.description or chunk.content[:1000],
                     confidence=rel.confidence,
                 )
             )
