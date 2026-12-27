@@ -1,4 +1,5 @@
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from backend.database.session import system_session
@@ -8,7 +9,7 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-async def health_check() -> dict[str, str]:
+async def health_check() -> JSONResponse:
     db_ok = "error"
     redis_ok = "error"
     try:
@@ -27,4 +28,7 @@ async def health_check() -> dict[str, str]:
         redis_ok = "error"
 
     status = "ok" if db_ok == "ok" and redis_ok == "ok" else "degraded"
-    return {"status": status, "database": db_ok, "redis": redis_ok}
+    return JSONResponse(
+        {"status": status, "database": db_ok, "redis": redis_ok},
+        status_code=200 if status == "ok" else 503,
+    )

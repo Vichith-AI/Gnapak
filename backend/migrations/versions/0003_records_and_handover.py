@@ -98,17 +98,18 @@ def upgrade() -> None:
         op.create_index(f"ix_{table}_memory_event", table, ["memory_event_id"])
     # Large projects: a sample by id, the newest first, and "is this text already saved?"
     op.create_index("ix_memory_events_project_operation", "memory_events", ["project_id", "operation"])
-    op.create_index("ix_memory_events_project_id", "memory_events", ["project_id", "id"])
+    # 0001 already creates ix_memory_events_project_id on project_id alone.
+    op.create_index("ix_memory_events_project_record", "memory_events", ["project_id", "id"])
     op.create_index("ix_memory_events_project_created", "memory_events", ["project_id", "created_at"])
     op.execute("CREATE INDEX ix_memory_events_same_text ON memory_events (project_id, md5(content));")
-    op.create_index("ix_chunks_project_id", "chunks", ["project_id", "id"])
+    op.create_index("ix_chunks_project_record", "chunks", ["project_id", "id"])
     op.create_index("ix_knowledge_evidence_record", "knowledge_evidence", ["knowledge_id", "stance"])
 
 
 def downgrade() -> None:
     op.drop_index("ix_knowledge_evidence_record", table_name="knowledge_evidence")
-    op.drop_index("ix_chunks_project_id", table_name="chunks")
-    for name in ("same_text", "project_created", "project_id", "project_operation"):
+    op.drop_index("ix_chunks_project_record", table_name="chunks")
+    for name in ("same_text", "project_created", "project_record", "project_operation"):
         op.drop_index(f"ix_memory_events_{name}", table_name="memory_events")
     op.drop_index("ix_chunks_project_words", table_name="chunks")
     op.create_index("ix_chunks_search_tsv", "chunks", ["search_tsv"], postgresql_using="gin")

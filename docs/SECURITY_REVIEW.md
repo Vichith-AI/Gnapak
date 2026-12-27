@@ -41,6 +41,12 @@ sources, independent support, explicit denials, invented model links and bounded
 Legacy repair is an operator-only script; it is not exposed as a read or write API shortcut.
 Source links are local ids built into Knowledge URLs; excerpts are rendered as React text.
 
+Local release rehearsal on 2026-12-27 also checked actual API/MCP/worker/console integration
+under production settings, a limited runtime role, closed registration, key revocation, denied
+read-only writes and trusted-knowledge changes, and isolated-database interruption recovery.
+Health now returns 503 on dependency failure. Fresh-install migration and backup/restore checks
+passed. See [LOCAL_DEPLOYMENT_VALIDATION.md](LOCAL_DEPLOYMENT_VALIDATION.md) for the boundary.
+
 No external attack against the live service was run, no live records or approvals changed,
 and no infrastructure settings changed. Real model/provider behavior, Docker and production
 load/security still need deployment-specific validation. npm audit is only a dependency check,

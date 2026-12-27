@@ -78,8 +78,9 @@ wording rules; graph matching uses conservative explicit-clause rules and can mi
 as-of-date reconstruction, email verification, password reset or per-account usage quota.
 Older records may have no recorded author. RLS protects against missing filters, not a
 compromised application role. Tests cover authorization but are not an independent security
-assessment. There is no automated console suite. Docker and the full deployment procedure
-have not been verified in this session. Nothing has been deployed by this refinement.
+assessment. There is no automated console suite. The integrated native local release rehearsal,
+queue recovery and backup/restore passed; see [LOCAL_DEPLOYMENT_VALIDATION.md](LOCAL_DEPLOYMENT_VALIDATION.md).
+Docker image builds and actual-server infrastructure remain unverified. Nothing has been deployed.
 
 Before deployment, back up the database, review migration 0003's superuser/planner changes,
 backfill titles/vectors with the intended provider, rebuild older graph projections, deploy all

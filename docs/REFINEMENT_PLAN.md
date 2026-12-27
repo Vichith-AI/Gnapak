@@ -3,7 +3,7 @@
 What is weak in Gnapak today, the proof, the fix, and the order. Written 2026-12-26 against `175c51f`.
 
 Current review: [draft PR #1](https://github.com/Vichith-AI/Gnapak/pull/1), branch
-`refine/knowledge-and-handover`. Final graph checks: 64 tests pass, production build and web
+`refine/knowledge-and-handover`. Local release checks: 67 tests pass, production build and web
 TypeScript checks pass, npm production audit is clean. See the final continuation section
 for current evidence and limits; earlier handoff sections are historical. Nothing deployed.
 
@@ -341,3 +341,38 @@ main-branch push occurred. For existing deployed projects, an approved graph reb
 to recover missing legacy links. Extraction remains conservative: it can miss paraphrases,
 lowercase unknown names and implicit relationships. A cited statement is not proof of truth;
 conflicting sources are withheld rather than resolved by guessing. These limits remain visible.
+
+### Local deployment validation completed — 2026-12-27
+
+The founder authorized a local release rehearsal after step 18, without deployment or live
+data changes. API, MCP, the separate Redis/Dramatiq worker and a production-built console ran
+together through a local stand-in for the documented single-domain tunnel. All data was
+invented, in a newly created database with separate limited owner/runtime roles, a dedicated
+Redis process and isolated local blob storage. Existing private-copy and live data were untouched.
+
+Fresh installation exposed a real migration failure: 0003 reused two index names from 0001.
+The composite indexes now have distinct names and downgrade preserves the originals. A new
+fresh-install/downgrade/upgrade regression passes. Health probes now return 503 on dependency
+failure rather than 200. The console Dockerfile uses a locked production build/start and a
+non-root runtime; public URLs are build arguments and Compose waits for API health. Docker
+is not installed here, so image builds remain unverified.
+
+Combined-stack checks passed: actual queued uploads/presigned upload; file replacement and
+graph lifecycle; authenticated MCP write, three searches and source reading; read-only and
+trusted-knowledge restrictions; human approval and key revocation; brief and connection list.
+Browser login and file editing reached Ready/version 3 without reload. The phone reader was
+checked at 375×812, with no page overflow or browser errors/warnings. A stopped worker left an
+upload queued, then completed it after restart. An actual isolated-database outage returned
+503 and recovered to 200. Runtime privileges and unscoped RLS reads were checked.
+
+A local `pg_dump`/`pg_restore` rehearsal reproduced all 30 table counts and saved-record hashes;
+copied blob hashes matched. A separate restored API served login, projects and file content
+using the runtime role. **67 tests passed**, one existing PyMuPDF warning, in 145.89 seconds;
+the production build generated all 16 pages and web typechecking passed.
+
+Evidence, repeatable proxy/smoke commands and release boundaries are in
+[LOCAL_DEPLOYMENT_VALIDATION.md](LOCAL_DEPLOYMENT_VALIDATION.md). Actual-server TLS/tunnel,
+service sandbox/limits, S3/IAM, provider settings and production load remain environment-specific
+checks. No model was downloaded, no paid provider called, no live state changed and no deployment
+or main push occurred. Earlier statements that the integrated deployment was not exercised are
+historical; the native local rehearsal above supersedes them, not the untested cloud/Docker limits.

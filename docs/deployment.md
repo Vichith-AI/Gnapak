@@ -2,7 +2,11 @@
 
 ## Refinement release: founder-operated steps
 
-This branch has only been tested locally. Deployment, live migrations and model downloads
+The integrated local rehearsal passed: API, MCP, the separate worker and a production console,
+including queued ingestion, permissions, interruption recovery and backup/restore. See
+[LOCAL_DEPLOYMENT_VALIDATION.md](LOCAL_DEPLOYMENT_VALIDATION.md) for evidence and repeat commands.
+This was native processes with WSL services; Docker images and actual cloud infrastructure
+were not tested. Deployment, live migrations and model downloads
 require the founder's approval. Do not use test commands against a live database.
 
 1. Back up the database and blob store; confirm the backup can be restored. Record the
@@ -27,6 +31,8 @@ require the founder's approval. Do not use test commands against a live database
 Use `APP_ENV=production`, unique secrets, TLS, explicit origins and production storage.
 The application rejects development secrets in production. Configure public URLs for the
 actual deployment; example domains below are placeholders. Never publish `.env` or keys.
+`GET /health` returns 200 only when database and Redis checks pass, otherwise 503; probes
+must check the HTTP status (for example `curl -fsS`).
 
 ### Existing graph data
 
@@ -54,6 +60,15 @@ Follow [lightsail-setup.md](lightsail-setup.md). Service files and the settings 
 `infrastructure/deploy/`.
 
 ## Containerized Topology (`docker-compose.yml`)
+
+Compose's database passwords and published ports are local-development defaults, not a
+production configuration. The console image now runs a production build. Set its public URLs
+as **build arguments** through `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_MCP_URL` before building;
+changing only runtime environment variables does not change browser JavaScript. For the
+single-domain route use an empty API URL and that domain's `/mcp` URL. Rebuild when they change.
+Docker was unavailable during this rehearsal; validate image builds/startup before choosing
+this topology for a release.
+
 Services:
 - `postgres` (`pgvector/pgvector:pg17`) + `infrastructure/docker/postgres-init.sql`
 - `redis` (`redis:7-alpine`)

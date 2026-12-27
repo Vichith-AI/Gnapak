@@ -20,7 +20,7 @@ Errors return:
 - **Workspace Selection**: `X-Workspace-Id` header, `workspace_id` query parameter, or bound from API key.
 
 ## Endpoints
-- `GET /health` — Database & Redis liveness.
+- `GET /health` — Database & Redis readiness; HTTP 200 when both checks pass, 503 when degraded.
 - `POST /v1/auth/register`, `POST /v1/auth/login`, `GET /v1/auth/me`, `POST /v1/auth/password`
 - `GET/POST /v1/workspaces`, `PATCH /v1/workspaces/{id}`
 - `GET/POST/PATCH /v1/workspaces/{id}/members`
