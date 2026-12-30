@@ -33,7 +33,7 @@ function Split({ open, onBack, list, reader }: { open: boolean; onBack: () => vo
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(320px,5fr)_7fr]">
       <div className={open ? "hidden lg:block" : ""}>{list}</div>
-      <div ref={pane} className={`${open ? "" : "hidden lg:block"} lg:sticky lg:top-20 lg:max-h-[calc(100dvh-96px)] lg:overflow-y-auto lg:rounded-tile`}>
+      <div ref={pane} className={`${open ? "" : "hidden lg:block"} lg:sticky lg:top-20 lg:max-h-[calc(100dvh-180px)] lg:overflow-y-auto`}>
         {open && (
           <button onClick={onBack} className="mb-3 flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted lg:hidden">
             <ArrowLeft className="h-4 w-4" /> Back to the list

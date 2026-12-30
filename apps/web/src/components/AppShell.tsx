@@ -5,17 +5,20 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { clsx } from "clsx";
-import { Check, ChevronDown, CornerDownLeft, LogOut, Menu, Plus, Search, Settings, X } from "lucide-react";
+import {
+  BookOpen, Check, ChevronDown, CornerDownLeft, GitFork, Home, LayoutGrid, ListTree, LogOut, MessageCircleQuestion,
+  Plus, Search, ShieldCheck, X,
+} from "lucide-react";
 import { useAppContext } from "@/components/Providers";
 import { apiFetch } from "@/lib/api";
 
 export const NAV = [
-  { href: "/", label: "Home" },
-  { href: "/knowledge", label: "Knowledge" },
-  { href: "/review", label: "Review" },
-  { href: "/tasks", label: "Tasks" },
-  { href: "/ask", label: "Ask" },
-  { href: "/map", label: "Map" },
+  { href: "/", label: "Home", icon: Home },
+  { href: "/knowledge", label: "Knowledge", icon: BookOpen },
+  { href: "/review", label: "Review", icon: ShieldCheck },
+  { href: "/tasks", label: "Tasks", icon: ListTree },
+  { href: "/ask", label: "Ask", icon: MessageCircleQuestion },
+  { href: "/map", label: "Map", icon: GitFork },
 ];
 const MORE = [
   { href: "/settings", label: "Projects" },
@@ -218,18 +221,19 @@ export function AppShell({
 
   const count = (href: string) =>
     href === "/review" && waiting > 0 ? (
-      <span className="ml-1.5 rounded-full bg-accent/15 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-accent">
-        {waiting > 999 ? "999+" : waiting}
+      <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] font-bold leading-4 tabular-nums text-night">
+        {waiting > 99 ? "99+" : waiting}
       </span>
     ) : null;
+  const here = NAV.findIndex((n) => isHere(pathname, n.href));
 
   return (
     <div className="min-h-screen">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:bg-accent focus:p-3 focus:text-night">
         Skip to content
       </a>
-      <header className="sticky top-0 z-40 border-b border-line bg-night">
-        <div className="mx-auto flex h-16 max-w-[1280px] items-center gap-1 px-4 sm:px-8">
+      <header className="sticky top-0 z-40 bg-night/95">
+        <div className="mx-auto flex h-16 max-w-[1400px] items-center gap-1 px-4 sm:px-10">
           <Link href="/" aria-label="Gnapak home" className="flex shrink-0 items-center gap-2.5">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo.png" alt="" className="h-9 w-9" />
@@ -237,86 +241,92 @@ export function AppShell({
           </Link>
           <span aria-hidden className="mx-1.5 text-xl font-light text-line sm:mx-2.5">/</span>
           <ProjectSwitcher />
-          <nav aria-label="Main" className="ml-4 hidden items-center gap-0.5 lg:flex">
-            {NAV.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={isHere(pathname, item.href) ? "page" : undefined}
-                className={clsx(
-                  "flex min-h-9 items-center rounded-[10px] px-3 text-sm font-medium transition-colors",
-                  isHere(pathname, item.href) ? "bg-surface text-ink" : "text-muted hover:text-ink"
-                )}
-              >
-                {item.label}
-                {count(item.href)}
-              </Link>
-            ))}
-          </nav>
-          <div className="ml-auto flex items-center gap-1">
-            <button
-              onClick={() => setPalette(true)}
-              aria-label="Search"
-              className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] px-3 text-sm text-muted hover:bg-surface hover:text-ink"
-            >
-              <Search className="h-4 w-4" />
-              <kbd className="hidden font-mono text-[11px] text-faint xl:inline">Ctrl K</kbd>
-            </button>
-            <Link
-              href="/settings"
-              aria-label="Settings"
-              className={clsx(
-                "hidden min-h-10 items-center rounded-[10px] px-3 hover:bg-surface hover:text-ink lg:flex",
-                pathname.startsWith("/settings") ? "bg-surface text-ink" : "text-muted"
-              )}
-            >
-              <Settings className="h-4 w-4" />
-            </Link>
-            <button
-              onClick={() => setMenu((m) => !m)}
-              aria-label={menu ? "Close menu" : "Open menu"}
-              aria-expanded={menu}
-              className="cursor-pointer rounded-[10px] p-2.5 text-muted hover:text-ink lg:hidden"
-            >
-              {menu ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-            </button>
-          </div>
+          <button
+            onClick={() => setPalette(true)}
+            className="ml-auto flex min-h-10 cursor-pointer items-center gap-3 border-b border-line px-1 text-sm text-faint hover:border-accent hover:text-ink sm:w-64"
+            aria-label="Search"
+          >
+            <Search className="h-4 w-4" />
+            <span className="hidden flex-1 text-left sm:inline">Search or jump</span>
+            <kbd className="hidden font-mono text-[11px] sm:inline">Ctrl K</kbd>
+          </button>
         </div>
       </header>
 
       {menu && (
-        <div className="fixed inset-x-0 bottom-0 top-16 z-30 overflow-y-auto bg-night px-5 py-6 lg:hidden">
-          <nav aria-label="Main">
-            {NAV.map((item) => (
-              <Link key={item.href} href={item.href} className="display flex min-h-14 items-center text-3xl">
-                {item.label}
-                {count(item.href)}
-              </Link>
-            ))}
-          </nav>
-          <nav aria-label="Settings" className="mt-6 border-t border-line pt-4">
-            {MORE.map((item) => (
-              <Link key={item.href} href={item.href} className="flex min-h-11 items-center text-[15px] text-muted">
-                {item.label}
-              </Link>
-            ))}
-            <button onClick={logout} className="flex min-h-11 cursor-pointer items-center gap-2 text-[15px] text-muted">
+        <div className="rise fixed inset-x-0 bottom-0 top-16 z-30 overflow-y-auto bg-night px-5 pb-32 pt-8 sm:px-10">
+          <div className="mx-auto max-w-[1400px]">
+            <nav aria-label="Settings">
+              {MORE.map((item) => (
+                <Link key={item.href} href={item.href} className="display group flex items-baseline gap-4 border-t border-line py-4 text-3xl hover:border-accent sm:text-6xl">
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+            <button onClick={logout} className="mt-8 flex min-h-11 cursor-pointer items-center gap-2 text-[15px] text-muted hover:text-ink">
               <LogOut className="h-4 w-4" /> Sign out
             </button>
-          </nav>
+          </div>
         </div>
       )}
 
-      <main id="main" className="mx-auto max-w-[1280px] px-4 pb-24 sm:px-8">
-        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 pb-7 pt-9 sm:pt-12">
-          <div className="min-w-0">
-            <h1 className="display stop text-[34px] sm:text-5xl">{title}</h1>
-            {subtitle && <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted">{subtitle}</p>}
+      <main id="main" className="mx-auto max-w-[1400px] px-4 pb-36 sm:px-10">
+        <div className="pb-7 pt-5 sm:pt-7">
+          <div className="eyebrow mb-2 flex items-center gap-3">
+            <span className="text-accent">{here >= 0 ? String(here + 1).padStart(2, "0") : "··"}</span>
+            <span className="h-px w-10 bg-line" />
+            <span>{here >= 0 ? NAV[here].label : "Settings"}</span>
           </div>
-          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+          <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+            <div className="min-w-0">
+              <h1 className="display stop break-words text-[clamp(38px,6vw,72px)]">{title}</h1>
+              {subtitle && <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-muted">{subtitle}</p>}
+            </div>
+            {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+          </div>
         </div>
-        {children}
+        <div className="rise">{children}</div>
       </main>
+
+      {/* the dock */}
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-3 z-40 flex justify-center px-2 sm:bottom-5">
+        <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface p-1.5">
+          {NAV.map(({ href, label, icon: Icon }) => {
+            const on = isHere(pathname, href) && !menu;
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-label={label}
+                aria-current={on ? "page" : undefined}
+                className={clsx(
+                  "group relative flex h-11 min-w-11 items-center justify-center gap-2 rounded-full px-2.5 text-sm font-semibold transition-colors sm:px-3",
+                  on ? "bg-accent text-night" : "text-muted hover:bg-raised hover:text-ink"
+                )}
+              >
+                <Icon className="h-[18px] w-[18px]" strokeWidth={1.7} />
+                {on ? (
+                  <span className="hidden sm:inline">{label}</span>
+                ) : (
+                  <span className="pointer-events-none absolute -top-9 hidden whitespace-nowrap rounded-md bg-raised px-2 py-1 text-xs text-ink group-hover:block group-focus-visible:block">
+                    {label}
+                  </span>
+                )}
+                {!on && count(href)}
+              </Link>
+            );
+          })}
+          <span aria-hidden className="mx-1 h-5 w-px bg-line" />
+          <button
+            onClick={() => setMenu((m) => !m)}
+            aria-label={menu ? "Close menu" : "Open menu"}
+            aria-expanded={menu}
+            className={clsx("flex h-11 w-11 cursor-pointer items-center justify-center rounded-full", menu ? "bg-raised text-ink" : "text-muted hover:bg-raised hover:text-ink")}
+          >
+            {menu ? <X className="h-[18px] w-[18px]" /> : <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={1.7} />}
+          </button>
+        </div>
+      </nav>
 
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
     </div>

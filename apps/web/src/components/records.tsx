@@ -68,8 +68,8 @@ export function RecordItem({ row, active, onOpen }: { row: RecordRow; active: bo
       onClick={onOpen}
       aria-current={active || undefined}
       className={clsx(
-        "block w-full cursor-pointer rounded-tile p-4 text-left transition-colors",
-        active ? "bg-raised" : "bg-surface hover:bg-raised"
+        "block w-full cursor-pointer border-t border-l-2 border-t-line py-4 pl-3 pr-2 text-left transition-colors",
+        active ? "border-l-accent bg-surface" : "border-l-transparent hover:border-l-line hover:bg-surface/60"
       )}
     >
       <div className="flex items-start justify-between gap-3">

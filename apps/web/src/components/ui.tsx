@@ -154,7 +154,7 @@ export function Loading({ rows = 4 }: { rows?: number }) {
   return (
     <div role="status" aria-label="Loading" className="space-y-2">
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="tile h-20 animate-pulse" />
+        <div key={i} className="h-16 animate-pulse rounded-control bg-surface" />
       ))}
     </div>
   );
@@ -210,7 +210,7 @@ export function Dialog({
       className="m-auto max-h-[92dvh] w-[min(640px,calc(100vw-24px))] overflow-y-auto rounded-tile border border-line bg-surface p-0 text-ink backdrop:bg-black/70"
     >
       {open && (
-        <div className="tile p-5 sm:p-7">
+        <div className="p-5 sm:p-7">
           <div className="mb-6 flex items-start justify-between gap-4">
             <h2 className="display text-2xl">{title}</h2>
             <button aria-label="Close" onClick={onClose} className="-mr-2 -mt-1 cursor-pointer rounded-lg p-2 text-muted hover:text-ink">

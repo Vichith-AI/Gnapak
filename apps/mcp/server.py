@@ -44,6 +44,7 @@ from backend.database.models import (
 from backend.database.session import tenant_session
 from backend.modules.briefing.service import project_brief
 from backend.modules.ingestion.chunker import count_tokens
+from backend.modules.awareness import service as svc_awareness
 from backend.modules.knowledge.service import (
     get_entity_context as svc_get_entity_context,
     get_project_decisions as svc_get_decisions,
@@ -639,6 +640,38 @@ def create_mcp_server() -> MCPServer:
                 resolve_blockers=resolve_blockers, status=status, scope=scope, refs=refs, agent=agent,
             )
         return _receipt(task)
+
+    @tool(
+        "Call this before you change code, settings or data, and before proposing a design. Say what you plan "
+        "in a sentence or two and list the files you will touch. Returns the project's rules, related decisions "
+        "and known problems, and whether another agent is on the same files. verdict: clear, read_first or "
+        "coordinate (ask the person before going on)."
+    )
+    async def check_before(
+        plan: str,
+        files: list[str] | None = None,
+        project_id: str | None = None,
+        agent: str | None = None,
+        max_tokens: int = 1500,
+    ) -> dict[str, Any]:
+        async with _open(project_id) as desk:
+            return await svc_awareness.check_before(
+                desk.session, **desk.where, plan=plan, files=files, agent=agent,
+                max_tokens=max(500, min(max_tokens, 8000)), channel="mcp",
+                request_id=f"mcp_{uuid.uuid4().hex[:12]}",
+            )
+
+    @tool(
+        "What changed since you, or anyone, last looked: new and replaced records, task notes and files, newest "
+        "first. since takes 6h, 3d, 2w or a date; three days when left out."
+    )
+    async def whats_new(
+        since: str | None = None, project_id: str | None = None, max_tokens: int = 2000
+    ) -> dict[str, Any]:
+        async with _open(project_id) as desk:
+            return await svc_awareness.whats_new(
+                desk.session, **desk.where, since=since, max_tokens=max(500, min(max_tokens, 12000))
+            )
 
     # --- Resources: the same content, for clients that attach pages instead of calling tools ---
 

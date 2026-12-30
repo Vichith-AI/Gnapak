@@ -2,49 +2,12 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { Constellation, Moment, RINGS, linkTo, ringOf } from "@/components/Constellation";
 import { useAppContext } from "@/components/Providers";
-import { Badge, Empty, ErrorNote, Loading, Progress, ago } from "@/components/ui";
+import { Empty, ErrorNote, Loading, ago } from "@/components/ui";
 import { apiFetch } from "@/lib/api";
-
-/** "1a2b3c4d 2026-03-04 Title" as the brief writes it, taken apart again */
-function line(text: string) {
-  const m = /^([0-9a-f]{8}) (?:(\d{4}-\d{2}-\d{2}) )?(.*)$/s.exec(text);
-  return { id: m?.[1] ?? "", date: m?.[2], title: m?.[3] ?? text };
-}
-
-function Section({ title, href, link, children }: { title: string; href?: string; link?: string; children: React.ReactNode }) {
-  return (
-    <section>
-      <div className="mb-3 flex items-baseline justify-between gap-4">
-        <h2 className="display text-xl">{title}</h2>
-        {href && (
-          <Link href={href} className="shrink-0 text-[13px] text-muted underline-offset-4 hover:text-ink hover:underline">{link}</Link>
-        )}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function Lines({ items }: { items: string[] }) {
-  return (
-    <ul className="tile divide-y divide-line px-5">
-      {items.map((text) => {
-        const { id, date, title } = line(text);
-        return (
-          <li key={text}>
-            <Link href={`/knowledge?id=${id}`} className="group flex items-baseline justify-between gap-4 py-3.5">
-              <span className="text-[15px] leading-snug text-soft group-hover:text-ink">{title.charAt(0).toUpperCase() + title.slice(1)}</span>
-              {date && <span className="shrink-0 text-[13px] tabular-nums text-faint">{date}</span>}
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
 
 function FirstSteps({ hasProject }: { hasProject: boolean }) {
   const steps = [
@@ -54,17 +17,89 @@ function FirstSteps({ hasProject }: { hasProject: boolean }) {
     { title: "Ask a question", text: "See the same answer your agents get.", href: "/ask" },
   ];
   return (
-    <ol className="grid gap-3 md:grid-cols-3">
+    <ol>
       {steps.map((s, i) => (
         <li key={s.title}>
-          <Link href={s.href} className="tile group flex h-full flex-col p-6 transition-colors hover:bg-raised">
-            <span className="display text-4xl text-accent">{i + 1}</span>
-            <span className="mt-8 text-lg font-semibold">{s.title}</span>
-            <span className="mt-1 text-sm leading-relaxed text-muted">{s.text}</span>
+          <Link href={s.href} className="tile group flex items-baseline gap-6 py-7">
+            <span className="display w-10 shrink-0 text-4xl text-accent">{i + 1}</span>
+            <span className="min-w-0 flex-1">
+              <span className="display block text-2xl sm:text-4xl">{s.title}</span>
+              <span className="mt-2 block text-sm text-muted">{s.text}</span>
+            </span>
+            <ArrowUpRight className="h-6 w-6 shrink-0 text-faint group-hover:text-accent" />
           </Link>
         </li>
       ))}
     </ol>
+  );
+}
+
+function Heading({ label, href, link }: { label: string; href?: string; link?: string }) {
+  return (
+    <div className="mb-5 flex items-center gap-4">
+      <h2 className="eyebrow shrink-0">{label}</h2>
+      <span className="h-px flex-1 bg-line" />
+      {href && <Link href={href} className="text-xs text-muted hover:text-accent">{link}</Link>}
+    </div>
+  );
+}
+
+function Lane({ task }: { task: any }) {
+  const [done, total] = task.progress.split("/").map(Number);
+  return (
+    <Link href={`/tasks?id=${task.id}`} className="tile group block py-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+        <span className="display text-xl leading-snug group-hover:text-accent sm:text-2xl">{task.title}</span>
+        <span className="text-xs text-faint">
+          {task.blocked ? <span className="text-rose-300">blocked · </span> : task.stale ? <span className="text-amber-200">gone quiet · </span> : null}
+          {task.worker ? `${task.worker} · ` : ""}{ago(`${task.last_activity}Z`)}
+        </span>
+      </div>
+      {/* one bead per step */}
+      {total > 0 && (
+        <div className="mt-4 flex items-center" aria-label={`${done} of ${total} steps done`}>
+          {Array.from({ length: Math.min(total, 24) }, (_, i) => (
+            <span key={i} className="flex flex-1 items-center last:flex-none">
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full border ${i < done ? "border-accent bg-accent" : i === done ? "animate-pulse border-accent" : "border-line"}`} />
+              {i < Math.min(total, 24) - 1 && <span className={`h-px flex-1 ${i < done ? "bg-accent" : "bg-line"}`} />}
+            </span>
+          ))}
+        </div>
+      )}
+      {task.next && <p className="mt-3 max-w-3xl text-sm text-muted">Next: {task.next}</p>}
+    </Link>
+  );
+}
+
+/** What moved, newest first, on one line through time. */
+function Pulse({ moments }: { moments: Moment[] }) {
+  const days = new Map<string, Moment[]>();
+  for (const m of moments.slice(0, 24)) {
+    const day = new Date(m.at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    days.set(day, [...(days.get(day) || []), m]);
+  }
+  return (
+    <div>
+      {[...days].map(([day, items]) => (
+        <div key={day} className="grid gap-x-6 sm:grid-cols-[120px_minmax(0,1fr)]">
+          <div className="eyebrow py-2 sm:sticky sm:top-20 sm:self-start">{day}</div>
+          <ol className="relative ml-1 border-l border-line pb-4">
+            {items.map((m) => (
+              <li key={`${m.id}-${m.at}-${m.kind}`} className="relative pl-6">
+                <span aria-hidden className="absolute -left-[5px] top-4 h-2.5 w-2.5 rounded-full border-2 border-night" style={{ background: RINGS[ringOf(m.kind)].color }} />
+                <Link href={linkTo(m)} className="group block py-2.5">
+                  <span className="text-[15px] leading-snug text-soft group-hover:text-ink">{m.title}</span>
+                  <span className="ml-2 whitespace-nowrap text-xs text-faint">
+                    {m.kind.replace("task_", "").replace("semantic", "note")}{m.by ? ` · ${m.by.replace(/^(user|key|api_key):/, "").slice(0, 28)}` : ""}
+                  </span>
+                  {m.text && <span className="mt-1 line-clamp-2 block text-sm text-muted">{m.text}</span>}
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -76,8 +111,15 @@ export default function HomePage() {
     queryFn: () => apiFetch<any>(`/v1/projects/${projectId}/brief?max_tokens=3000`),
     enabled: Boolean(workspaceId && projectId),
   });
+  const news = useQuery({
+    queryKey: ["changes", workspaceId, projectId],
+    queryFn: () => apiFetch<{ events: Moment[] }>(`/v1/projects/${projectId}/changes?since=520w`),
+    enabled: Boolean(workspaceId && projectId),
+    refetchInterval: 60_000,
+  });
   const b = q.data;
   const counts = b?.counts;
+  const moments = news.data?.events || [];
   const empty = counts && !counts.records && !counts.files && !b.active_tasks;
 
   if (!loading && !project)
@@ -90,68 +132,42 @@ export default function HomePage() {
   const waiting = counts?.waiting_for_review ?? 0;
   const open = counts?.open_tasks ?? 0;
   const stats = [
-    { value: waiting, label: waiting === 1 ? "record waits for you" : "records wait for you", href: "/review", loud: waiting > 0 },
+    { value: waiting, label: "waiting for you", href: "/review", loud: waiting > 0 },
     { value: open, label: open === 1 ? "task in progress" : "tasks in progress", href: "/tasks" },
-    { value: counts?.records ?? 0, label: "records in total", href: "/knowledge" },
+    { value: counts?.records ?? 0, label: "records", href: "/knowledge" },
     { value: counts?.saved_this_week ?? 0, label: "saved this week", href: "/knowledge" },
   ];
 
   return (
     <AppShell title={project?.name || "Home"} subtitle={project?.description || undefined}>
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error || news.error} />
       {q.isLoading && <Loading />}
       {empty && <FirstSteps hasProject />}
       {b && !empty && (
-        <div className="space-y-12">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {stats.map((s) => (
-              <Link key={s.label} href={s.href} className="tile group p-5 transition-colors hover:bg-raised">
-                <div className={`display text-4xl tabular-nums ${s.loud ? "text-accent" : ""}`}>{s.value.toLocaleString()}</div>
-                <div className="mt-2 flex items-center justify-between gap-2 text-sm text-muted group-hover:text-ink">
-                  {s.label}
-                  <ArrowRight className="hidden h-4 w-4 shrink-0 text-faint sm:block" />
-                </div>
-              </Link>
-            ))}
+        <div className="space-y-20">
+          <div className="grid items-center gap-8 lg:grid-cols-[minmax(0,1fr)_380px]">
+            <Constellation name={project?.name || ""} moments={moments} />
+            <ul className="grid grid-cols-2 gap-x-6">
+              {stats.map((s) => (
+                <li key={s.label}>
+                  <Link href={s.href} className="tile group flex flex-col py-5">
+                    <span className={`display text-5xl tabular-nums lg:text-6xl ${s.loud ? "text-accent" : ""}`}>{s.value.toLocaleString()}</span>
+                    <span className="mt-1 text-sm text-muted group-hover:text-ink">{s.label}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
           </div>
 
-          <div className="grid gap-12 lg:grid-cols-2 lg:gap-8">
-            <Section title="In progress" href="/tasks" link="All tasks">
-              {!b.active_tasks && <Empty title="Nothing in progress">Agents add a task here when they start longer work.</Empty>}
-              <div className="space-y-2">
-                {(b.active_tasks || []).map((t: any) => {
-                  const [done, total] = t.progress.split("/").map(Number);
-                  return (
-                    <Link key={t.id} href={`/tasks?id=${t.id}`} className="tile block p-5 transition-colors hover:bg-raised">
-                      <div className="flex items-start justify-between gap-3">
-                        <span className="text-[15px] font-semibold leading-snug">{t.title}</span>
-                        {t.blocked ? <Badge tone="red">Blocked</Badge> : t.stale ? <Badge tone="amber">Gone quiet</Badge> : null}
-                      </div>
-                      {t.next && <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-muted">Next: {t.next}</p>}
-                      <div className="mt-4"><Progress done={done} total={total} /></div>
-                      <div className="mt-2 flex justify-between gap-3 text-[13px] text-faint">
-                        <span>{done} of {total} steps</span>
-                        <span className="truncate">{t.worker ? `${t.worker}, ` : ""}{ago(`${t.last_activity}Z`)}</span>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            </Section>
+          <section>
+            <Heading label="In progress" href="/tasks" link="All tasks" />
+            {b.active_tasks ? b.active_tasks.map((t: any) => <Lane key={t.id} task={t} />) : <Empty title="Nothing in progress">Agents add a task here when they start longer work.</Empty>}
+          </section>
 
-            <Section title="Latest decisions" href="/knowledge?kind=decision" link="All decisions">
-              {b.decisions ? <Lines items={b.decisions.slice(0, 7)} /> : <Empty title="No decisions yet">They appear here with their date and reason.</Empty>}
-            </Section>
-
-            {b.open_issues && (
-              <Section title="Problems" href="/knowledge?kind=issue" link="All problems"><Lines items={b.open_issues.slice(0, 6)} /></Section>
-            )}
-            {(b.rules || b.about) && (
-              <Section title="What agents read first" href="/ask" link="Try a question">
-                <Lines items={[...(b.rules || []), ...(b.about || [])].map((r: any) => `${r.id} ${r.title}`)} />
-              </Section>
-            )}
-          </div>
+          <section>
+            <Heading label="Pulse" href="/knowledge" link="Everything saved" />
+            {moments.length ? <Pulse moments={moments} /> : <Empty title="Nothing yet">Whatever your agents save shows up here.</Empty>}
+          </section>
         </div>
       )}
     </AppShell>

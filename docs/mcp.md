@@ -74,3 +74,10 @@ and allows read-only or read and write access.
 - Redirect URIs must use https, or http on localhost. Apps that use a custom URL scheme are refused.
 - Routing: `/.well-known` goes to the MCP server, `/v1/oauth/*` to the API, `/oauth/authorize` to the web app.
 
+## Before acting, and catching up
+
+`check_before(plan, files?, agent?)` compares a plan with the project's rules, decisions, known problems and open tasks. `verdict` is `coordinate` when another worker touched one of the files in the last two hours, `read_first` when rules or records speak to the plan, and `clear` when nothing saved does. `clear` is not proof that a change is safe.
+
+`whats_new(since?)` lists records, task notes and files added since `6h`, `3d`, `2w` or a date (three days by default). Rejected records are left out.
+
+The same data is at `POST /v1/projects/{id}/preflight` and `GET /v1/projects/{id}/changes`.

@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from apps.api.routes import auth, documents, explore, health, knowledge, library, memory, oauth, operations, projects, search, workspaces
+from apps.api.routes import auth, awareness, documents, explore, health, knowledge, library, memory, oauth, operations, projects, search, workspaces
 from apps.api.schemas import ErrorDetail, ErrorEnvelope
 from backend.core.config import get_settings
 from backend.core.exceptions import GnapakError
@@ -72,6 +72,7 @@ def create_app() -> FastAPI:
     app.include_router(library.router)
     app.include_router(explore.router)
     app.include_router(oauth.router)
+    app.include_router(awareness.router)
 
     return app
 

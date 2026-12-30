@@ -39,9 +39,47 @@ body {
   line-height: 1.04;
 }
 
-@utility tile {
-  background: var(--color-surface);
-  border-radius: var(--radius-tile);
+/* No boxes: a section is a hairline and space. Unlayered, so it wins over padding utilities. */
+.tile {
+  border-top: 1px solid var(--color-line);
+  padding-inline: 2px;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+a.tile:hover,
+button.tile:hover {
+  border-top-color: var(--color-accent);
+}
+.tile.marked {
+  padding-inline: 12px;
+}
+
+/* small mono label above a section */
+@utility eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-faint);
+}
+
+/* a faint drafting grid behind the living views */
+@utility dotgrid {
+  background-image: radial-gradient(#1f2324 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(closest-side, #000 55%, transparent);
+}
+
+.orbit {
+  transform-origin: 0 0;
+  transform-box: view-box;
+  animation: orbit linear infinite;
+}
+.sky:hover .orbit,
+.sky:focus-within .orbit {
+  animation-play-state: paused;
+}
+@keyframes orbit {
+  to { transform: rotate(360deg); }
 }
 
 /* headlines end in a teal full stop */
@@ -63,10 +101,6 @@ body {
 }
 .field::placeholder {
   color: var(--color-faint);
-}
-/* fields inside a tile sit one step darker */
-.tile .field {
-  background-color: var(--color-well);
 }
 select.field option {
   background: var(--color-surface);
