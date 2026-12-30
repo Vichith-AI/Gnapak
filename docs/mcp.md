@@ -81,3 +81,9 @@ and allows read-only or read and write access.
 `whats_new(since?)` lists records, task notes and files added since `6h`, `3d`, `2w` or a date (three days by default). Rejected records are left out.
 
 The same data is at `POST /v1/projects/{id}/preflight` and `GET /v1/projects/{id}/changes`.
+
+## Safeguards
+
+- **Secrets are refused.** Records, corrections, reports, task text and session messages that look like they hold a key, token or password are not saved. Uploaded files are refused only for unmistakable keys. This is pattern matching, so it will miss some secrets: do not rely on it.
+- **Proof on finished steps.** `step_updates` takes `proof`, such as the command run and its result, or a commit. A step marked done without it is accepted and reported as `unproven`. Gnapak does not check the proof.
+- **Changed files.** A record that names a file is flagged when a newer version of that file is uploaded. "Still true" clears the flag. Files that are never re-uploaded cannot be tracked.

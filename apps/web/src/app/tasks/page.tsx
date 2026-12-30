@@ -95,6 +95,11 @@ function TaskReader({ id }: { id: string }) {
               <div className="min-w-0 flex-1">
                 <div className={clsx("text-[15px] leading-snug", ["done", "skipped"].includes(s.status) && "text-faint")}>{s.title}</div>
                 {s.note && <div className="mt-1 text-[13px] leading-relaxed text-muted">{s.note}</div>}
+                {s.status === "done" && (
+                  <div className={`mt-1 break-words font-mono text-[11px] leading-relaxed ${s.proof ? "text-accent" : "text-faint"}`}>
+                    {s.proof ? `proof: ${s.proof}` : "no proof given"}
+                  </div>
+                )}
               </div>
               {canEdit && (
                 <Select aria-label={`State of step ${s.id}`} className="!min-h-8 shrink-0 !border-transparent !bg-transparent text-xs text-faint" value={s.status} onChange={(e) => update.mutate({ step_updates: [{ id: s.id, status: e.target.value }] })}>

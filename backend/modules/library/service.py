@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.exceptions import NotFoundError, ValidationError
 from backend.database.models import AgentTask, Decision, Fact, KnowledgeEvidence, MemoryEvent
+from backend.modules.memory.freshness import changed_files
 from backend.modules.memory.records import contradicts, parse_record, shorten
 from backend.modules.memory.refs import find_by_ref
 from backend.modules.memory.service import TRUSTED, TYPES
@@ -68,6 +69,9 @@ async def _flags(session: AsyncSession, events: list[MemoryEvent | Fact | Decisi
         .limit(500)
     )
     out: dict[UUID, list[dict[str, Any]]] = {}
+    saved = [e for e in events if isinstance(e, MemoryEvent) and e.validation_status != "superseded"]
+    for event_id, message in (await changed_files(session, saved)).items():
+        out[event_id] = [{"kind": "changed", "text": message, "by": None, "record_id": None}]
     for evidence, other in rows:
         reported = other.operation == "stale_report"
         if reported and other.validation_status != "pending":

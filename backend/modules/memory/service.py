@@ -15,6 +15,7 @@ from backend.core.exceptions import (
     ValidationError,
 )
 from backend.core.logging import get_logger
+from backend.core.secrets import refuse_secrets
 from backend.database.models import (
     AgentTask,
     Decision,
@@ -127,6 +128,7 @@ async def append_episode_message(
     tool_calls: list[dict[str, Any]] | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> Message:
+    refuse_secrets(content, tool_calls)
     max_seq = await session.scalar(
         select(func.coalesce(func.max(Message.seq_num), 0)).where(Message.episode_id == episode_id)
     )
@@ -470,6 +472,7 @@ async def record_memory(
         raise ValidationError(f"memory_type must be one of: {', '.join(sorted(TYPES))}")
     if auto_approve and not principal.can_review:
         raise AuthorizationError("Only a person or an admin key can save knowledge as approved")
+    refuse_secrets(content, title, evidence, metadata)
     metadata = dict(metadata or {})
     if submitted_by:
         metadata.setdefault("agent_name", submitted_by[:120])
@@ -677,6 +680,7 @@ async def update_or_supersede_memory(
         raise ValidationError("operation must be one of: approve, verify, reject, retract, supersede")
     if operation in {"approve", "verify"} and not principal.can_review:
         raise AuthorizationError("Only a person or an admin key can approve knowledge")
+    refuse_secrets(replacement_content, title, reason, evidence)
     row = await find_record(session, workspace_id, memory_id)
     await authorize_project_in_session(session, principal, workspace_id, row.project_id, required_scope="write")
     if not isinstance(row, MemoryEvent) and row.superseded_by_id is not None:
@@ -694,6 +698,8 @@ async def update_or_supersede_memory(
     replacement: Record | None = None
 
     if operation in {"approve", "verify"}:
+        if isinstance(event, MemoryEvent):  # a person looked: file changes before now are settled
+            event.metadata_ = {**(event.metadata_ or {}), "checked_at": now.isoformat()}
         for r in group:
             if r is row or status_of(r) in {"proposed", "pending", "disputed"}:
                 _set_status(r, "verified" if operation == "verify" else "accepted", now)
@@ -825,6 +831,7 @@ async def report_stale_context(
     """Flag a record as out of date or wrong. It stays readable, with a warning, until reviewed."""
     if len(explanation.strip()) < 3:
         raise ValidationError("explanation is empty. Say what is wrong and what is true now.")
+    refuse_secrets(explanation, supporting_evidence)
     row = await find_record(session, workspace_id, memory_id)
     await authorize_project_in_session(session, principal, workspace_id, row.project_id, required_scope="write")
     if status_of(row) in {"rejected", "retracted", "superseded"}:

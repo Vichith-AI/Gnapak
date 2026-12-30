@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import get_settings
+from backend.core.secrets import refuse_secrets
 from backend.core.exceptions import NotFoundError, ValidationError
 from backend.core.logging import get_logger
 from backend.database.models import (
@@ -178,6 +179,7 @@ async def create_document_from_bytes(
     """
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="write")
     clean_name = _validate_file_inputs(filename, len(content))
+    refuse_secrets(content.decode("utf-8", errors="ignore"), written=False)
     checksum = hashlib.sha256(content).hexdigest()
 
     if document_id is not None:

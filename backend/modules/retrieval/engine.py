@@ -13,6 +13,7 @@ from backend.core.exceptions import ValidationError
 from backend.core.logging import get_logger
 from backend.core.telemetry import traced_span
 from backend.database.models import KnowledgeEvidence, MemoryEvent, RetrievalLog, UsageRecord
+from backend.modules.memory.freshness import changed_files
 from backend.modules.ingestion.chunker import count_tokens
 from backend.modules.memory.records import contradicts
 from backend.modules.retrieval import channels
@@ -92,6 +93,9 @@ async def _warn_about_disputes(session: AsyncSession, items: list[Item]) -> None
     ids = {UUID(i.id): i for i in items if i.extra.get("record_type") in {"memory_event", "fact", "decision"}}
     if not ids:
         return
+    saved = (await session.scalars(select(MemoryEvent).where(MemoryEvent.id.in_(list(ids))))).all()
+    for event_id, message in (await changed_files(session, list(saved))).items():
+        ids[event_id].extra.setdefault("warnings", []).append(message)
     rows = await session.execute(
         select(KnowledgeEvidence, MemoryEvent.operation, MemoryEvent.validation_status)
         .outerjoin(MemoryEvent, MemoryEvent.id == KnowledgeEvidence.memory_event_id)

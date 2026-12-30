@@ -10,7 +10,7 @@ import { Button, Dialog, ErrorNote, Field, Input, Loading, Select, StatusBadge, 
 import { apiFetch, send } from "@/lib/api";
 
 export interface Flag {
-  kind: "reported" | "conflict";
+  kind: "reported" | "conflict" | "changed";
   text: string;
   by?: string | null;
   record_id?: string | null;
@@ -97,7 +97,7 @@ export function Flags({ flags, onOpen }: { flags: Flag[]; onOpen?: (id: string) 
       {flags.map((f, i) => (
         <div key={i} className="rounded-control bg-rose-400/10 px-4 py-3 text-sm leading-relaxed">
           <div className="font-semibold text-rose-200">
-            {f.kind === "reported" ? `Reported as out of date${f.by ? ` by ${f.by}` : ""}` : "Another record says something different"}
+            {f.kind === "changed" ? "A file it names has changed" : f.kind === "reported" ? `Reported as out of date${f.by ? ` by ${f.by}` : ""}` : "Another record says something different"}
           </div>
           <div className="mt-1 text-soft">{f.text}</div>
           {f.record_id && onOpen && (
@@ -223,9 +223,9 @@ export function RecordReader({ id, onOpen, onGone }: { id: string; onOpen: (id: 
         <footer className="space-y-3 border-t border-line pt-5">
           <ErrorNote error={change.error} />
           <div className="flex flex-wrap gap-2">
-            {r.status !== "approved" && (
+            {(r.status !== "approved" || r.flags?.some((f: Flag) => f.kind === "changed")) && (
               <Button disabled={busy} onClick={() => change.mutate({ operation: "approve" })}>
-                {r.status === "disputed" ? "Still true" : "Approve"}
+                {r.status === "disputed" || r.status === "approved" ? "Still true" : "Approve"}
               </Button>
             )}
             <Button variant="secondary" onClick={() => start("edit", r.content)}>Correct</Button>

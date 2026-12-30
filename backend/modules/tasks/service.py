@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.core.secrets import refuse_secrets
 from backend.core.exceptions import NotFoundError, ValidationError
 from backend.database.models import AgentTask, MemoryEvent, TaskEntry
 from backend.modules.ingestion.chunker import count_tokens
@@ -147,6 +148,7 @@ async def create_task(
     await authorize_project_in_session(session, principal, workspace_id, project_id, required_scope="write")
     if not title.strip():
         raise ValidationError("Task title cannot be empty")
+    refuse_secrets(title, goal, scope, steps, refs)
     twin = await session.scalar(
         select(AgentTask).where(
             AgentTask.project_id == project_id,
@@ -220,6 +222,7 @@ async def update_task(
 ) -> dict[str, Any]:
     task = await _load(session, principal, workspace_id, task_id, scope="write", lock=True)
     _check(kind, ENTRY_KINDS, "kind")
+    refuse_secrets(note, step_updates, add_steps, title, goal, scope, refs)
 
     steps = [dict(s) for s in task.steps]
     by_id = {s["id"]: s for s in steps}
@@ -236,6 +239,10 @@ async def update_task(
             step["note"] = str(change["note"])[:2000]
         if change.get("title"):
             step["title"] = str(change["title"])[:500]
+        if "proof" in change:
+            step["proof"] = str(change["proof"] or "").strip()[:1000]
+        elif step["status"] != "done":
+            step.pop("proof", None)  # reopened work has to be shown again
     if add_steps:
         steps += _new_steps(add_steps, max(by_id, default=0) + 1)
     task.steps = steps
@@ -274,6 +281,14 @@ async def update_task(
     out = summarize(task)
     if warning:
         out["warning"] = warning
+    unproven = [
+        c.get("id") for c in step_updates or [] if c.get("status") == "done" and not str(c.get("proof") or "").strip()
+    ]
+    if unproven:
+        out["unproven"] = (
+            f"Step {', '.join(map(str, unproven))} is marked done with no proof. Run the check, then send "
+            "step_updates with proof: the command and what it printed, or the commit."
+        )
     if task.steps and out["steps_done"] == out["steps_total"] and task.status == "active":
         out["note"] = "Every step is finished. Set status to done if the goal is met."
     return out

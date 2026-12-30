@@ -618,7 +618,8 @@ def create_mcp_server() -> MCPServer:
 
     @tool(
         "Log work on a task as you go. step_updates: [{id, status, note}] with status pending, in_progress, done or "
-        "skipped. note with kind progress, decision, blocker or handoff. refs adds {files, branches, commits, links}. "
+        "skipped. When you finish a step also send proof: the command you ran and its result, or the commit. "
+        "note with kind progress, decision, blocker or handoff. refs adds {files, branches, commits, links}. "
         "Leave a handoff note before you stop."
     )
     async def update_task(
