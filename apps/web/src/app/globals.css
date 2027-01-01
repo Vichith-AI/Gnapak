@@ -69,6 +69,11 @@ button.tile:hover {
   mask-image: radial-gradient(closest-side, #000 55%, transparent);
 }
 
+/* set before the first paint when someone is signed in, so the landing page never flashes by */
+.signed-in .visitor {
+  display: none;
+}
+
 .orbit {
   transform-origin: 0 0;
   transform-box: view-box;

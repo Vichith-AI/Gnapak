@@ -1,0 +1,145 @@
+.landing {
+  position: relative;
+  overflow-x: clip;
+}
+.canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100lvh;
+  pointer-events: none;
+  opacity: 0;
+}
+.drawn {
+  opacity: 1;
+}
+
+/* Each part of the story holds still for most of a screen while the particles change behind it */
+.scene {
+  position: relative;
+  height: 180vh;
+}
+.long {
+  height: 240vh;
+}
+.finale {
+  height: 100svh;
+  min-height: 640px;
+}
+.hold {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 88px 20px 36px;
+  opacity: var(--shown, 1);
+}
+
+.giant,
+.big {
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: -0.045em;
+  line-height: 0.94;
+  text-wrap: balance;
+  font-variant-numeric: lining-nums;
+}
+.giant {
+  font-size: clamp(2.9rem, 13.2vw, 11.5rem);
+}
+.big {
+  font-size: clamp(2.3rem, 4.7vw, 5.2rem);
+  line-height: 0.98;
+}
+.number {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(5rem, 27vw, 25rem);
+  letter-spacing: -0.06em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* the word "forget" slips away, a letter at a time, and is brought back */
+.lost {
+  animation: lost 9s ease-in-out infinite;
+}
+@keyframes lost {
+  0%, 55%, 100% { opacity: 1; }
+  22%, 34% { opacity: 0.14; }
+}
+
+.solid {
+  position: relative;
+  z-index: 1;
+  background: var(--color-night);
+}
+.band {
+  padding: 120px 20px;
+  max-width: 1440px;
+  margin-inline: auto;
+}
+.call {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--color-line);
+  padding-block: 26px;
+  transition: border-color 0.2s, padding 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.button {
+  display: inline-flex;
+  min-height: 44px;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  padding-inline: 20px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s;
+}
+.loud {
+  min-height: 56px;
+  padding-inline: 26px;
+  background: var(--color-accent);
+  color: var(--color-night);
+}
+.loud:hover {
+  background: var(--color-ink);
+}
+.quiet {
+  background: var(--color-raised);
+  color: var(--color-ink);
+}
+.quiet:hover {
+  background: var(--color-ink);
+  color: var(--color-night);
+}
+.loud + .quiet {
+  min-height: 56px;
+  padding-inline: 26px;
+}
+
+@media (min-width: 640px) {
+  .hold { padding-inline: 40px; }
+  .band { padding-inline: 40px; }
+}
+@media (min-width: 768px) {
+  .hold { padding: 100px 40px 48px; }
+  .middle { justify-content: center; padding-bottom: 22vh; }
+  .side { justify-content: center; max-width: 52%; }
+}
+@media (min-width: 1024px) {
+  .band { padding-block: 130px; }
+  .giant { font-size: clamp(5rem, min(10.6vw, 21vh), 13rem); }
+  .call { grid-template-columns: 1fr 1fr; align-items: baseline; padding-block: 34px; }
+  .call:hover { border-top-color: var(--color-accent); padding-left: 22px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scene { height: auto; min-height: 100svh; }
+  .hold { position: relative; min-height: 100svh; height: auto; opacity: 1; }
+}

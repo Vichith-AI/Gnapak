@@ -7,6 +7,7 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string | null): void {
   if (typeof window === "undefined") return;
+  document.documentElement.classList.toggle("signed-in", Boolean(token)); // layout.tsx sets it on load
   if (token) localStorage.setItem("gnapak_token", token);
   else localStorage.removeItem("gnapak_token");
 }

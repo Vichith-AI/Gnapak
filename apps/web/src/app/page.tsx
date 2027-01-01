@@ -5,7 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { Constellation, Moment, RINGS, linkTo, ringOf } from "@/components/Constellation";
-import { useAppContext } from "@/components/Providers";
+import { Landing } from "@/components/landing/Landing";
+import { useAppContext, useSignedIn } from "@/components/Providers";
 import { Empty, ErrorNote, Loading, ago } from "@/components/ui";
 import { apiFetch } from "@/lib/api";
 
@@ -103,7 +104,12 @@ function Pulse({ moments }: { moments: Moment[] }) {
   );
 }
 
-export default function HomePage() {
+/** Visitors see what Gnapak is. People who are signed in see their project. */
+export default function RootPage() {
+  return useSignedIn() ? <HomePage /> : <div className="visitor"><Landing /></div>;
+}
+
+function HomePage() {
   const { workspaceId, projectId, projects, loading } = useAppContext();
   const project = projects.find((p) => p.id === projectId);
   const q = useQuery({

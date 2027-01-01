@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, Suspense, useContext, useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   SIGNED_OUT_EVENT,
@@ -50,6 +51,11 @@ export function useAppContext(): AuthCtx {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAppContext must be used inside Providers");
   return ctx;
+}
+
+/** True when someone is signed in. Visitors only get past the sign-in form on the public home page. */
+export function useSignedIn(): boolean {
+  return useContext(AuthContext) !== null;
 }
 
 function AuthGate({ expired, onAuthenticated }: { expired: boolean; onAuthenticated: (token: string, wsId: string | null) => void }) {
@@ -186,6 +192,7 @@ function ContextInner({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [expired, setExpired] = useState(false);
   const qc = useQueryClient();
+  const pathname = usePathname();
 
   useEffect(() => {
     setToken(getStoredToken());
@@ -236,6 +243,8 @@ function ContextInner({ children }: { children: React.ReactNode }) {
 
   const role = workspaces.find((w) => w.id === workspaceId)?.role;
 
+  // The public home page: in the HTML from the server, before we know who is here
+  if (pathname === "/" && !token && !expired) return <>{children}</>;
   if (!ready) return null;
   if (!token) {
     return (
